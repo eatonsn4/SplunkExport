@@ -81,8 +81,16 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
    case "gzip":workers=c.GzipWorkers
    }
    if stage=="transfer"&&c.Protocol!="local"{
-    // Remote quota checks require protocol-specific support.
-    // Do not substitute local free space for remote free space.
+    if c.Protocol=="sftp" {
+     available,probeErr:=remoteFreeSpace(c)
+     if probeErr==nil{
+      required:=requiredSpace(largest,workers,1,c.minBytes())
+      if available<required{free,need=available,required;continue}
+     }else{
+      // Some SFTP servers do not implement the statvfs extension.
+      log.Printf("remote free space unavailable (proceeding): %v",probeErr)
+     }
+    }
     selected=&jobs[i];break
    }
    ok,available,required,e:=canStart(dir,largest,workers,multiplier,c.minBytes())
