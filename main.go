@@ -114,6 +114,7 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
    // Another worker has already claimed this job.
    continue
   }
+  if e:=clearDiskWait(db,job.ID);e!=nil{log.Printf("clear disk wait %s: %v",job.Bucket,e)}
   log.Printf("%s starting bucket=%s",stage,job.Bucket)
   err=process(ctx,c,job,host)
   if err!=nil{
