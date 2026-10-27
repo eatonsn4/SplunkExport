@@ -67,3 +67,9 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - Newly discovered jobs are inserted idempotently; existing progress is never reset. Logical index+bucket names are checked as well as paths to avoid duplicate exports if a bucket moves from warm to cold. Pending jobs may update their source path after a move.
 - This continuous mode intentionally stays running until interrupted; set discovery interval to zero for a finite one-shot run.
 - Live indexer testing and protection against filesystem races during hot-to-warm and warm-to-cold transitions remain prerequisites for production.
+
+## Cold-only default
+
+- Only buckets under `colddb` are discovered by default. Explicit `include_warm=true` in INI or `--include-warm` on CLI also enables closed warm buckets under `db`. Hot buckets remain excluded.
+- The periodic discovery loop respects the same scope; a warm bucket becomes eligible on moving to `colddb` even with cold-only mode.
+- SQLite unique index on `(idx,bucket)` retains one logical job regardless of whether it previously appeared in warm or cold. A regression test covers both discovery modes.
