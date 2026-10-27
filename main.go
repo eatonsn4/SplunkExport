@@ -73,7 +73,7 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
   // skip only those candidates that cannot pass the current disk threshold.
   for i:=range jobs{
    j:=jobs[i];if j.Stage!=pending{continue}
-   largest:=j.Size;if activeMax>largest{largest=activeMax}
+   largest:=largestWithCandidate([]int64{activeMax},j.Size)
    multiplier,workers:=1.0,c.TransferWorkers
    dir:=c.Stage
    switch stage{
