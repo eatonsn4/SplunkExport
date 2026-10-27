@@ -146,12 +146,15 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  source:=j.CSV
  if c.Gzip{source=j.Final}
  if source==""{return fmt.Errorf("missing transfer artifact")}
- if c.Protocol!="local"{return fmt.Errorf("remote transfer not yet implemented")}
  rel:=relativeFile(host,j,c.Gzip)
- target:=filepath.Join(c.Destination,rel)
- if e=copyLocal(ctx,source,target);e!=nil{return e}
+ if c.Protocol=="local"{
+  target:=filepath.Join(c.Destination,rel)
+  if e=copyLocal(ctx,source,target);e!=nil{return e}
+ }else{
+  if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
+ }
  j.Error=""
  if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
- if !c.KeepFinal{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
+ if c.Protocol!="local"&&!c.KeepFinal{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
  return nil
 }
