@@ -12,7 +12,11 @@ import (
 func ingestDiscovery(db *sql.DB,jobs []Job)(int,error){
  inserted:=0
  for _,j:=range jobs{
-  result,err:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT(source) DO NOTHING",j.Index,j.Bucket,j.Source,j.Size)
+  // The same bucket name can move between warm and cold paths. Preserve
+  // progress; only update its path while export has not started.
+  _,err:=db.Exec("UPDATE jobs SET source=?,source_size=? WHERE idx=? AND bucket=? AND stage='export_pending'",j.Source,j.Size,j.Index,j.Bucket)
+  if err!=nil{return inserted,err}
+  result,err:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",j.Index,j.Bucket,j.Source,j.Size)
   if err!=nil{return inserted,err}
   n,err:=result.RowsAffected();if err!=nil{return inserted,err}
   inserted+=int(n)
