@@ -46,3 +46,8 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - The read-only paginated dashboard now displays individual persisted disk-wait records with free/required bytes and adds the local delivery destination's capacity panel. Disabled gzip is treated as a skipped/completed stage in progress counts.
 - SFTP free-space probing was moved outside SQLite BEGIN IMMEDIATE to prevent SSH latency from holding the database write lock. This is an advisory pre-admission sample and may become stale before the claim; real remote writes must still handle insufficient-space failures.
 - Remaining: test dashboard response and race scenarios, bounded remote probe cancellation, durable log suppression across restart, live Splunk and SSH-server integration tests.
+
+## Dashboard verification update
+
+- Extracted a testable HTTP handler and added a regression test that confirms per-bucket disk-wait/free/required information appears on a GET response, the local delivery panel is present, security headers are emitted, and POST requests are rejected.
+- Tests use a temporary SQLite database and do not require running Splunk or an SSH server.
