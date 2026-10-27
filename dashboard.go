@@ -67,24 +67,9 @@ func dashboardHandler(db *sql.DB,c Config)http.Handler{
   sort:=r.URL.Query().Get("sort");col,ok:=allowed[sort];if !ok{sort="source_size";col="source_size"}
   direction:=r.URL.Query().Get("dir");if direction!="asc"{direction="desc"}
   page,_:=strconv.Atoi(r.URL.Query().Get("page"));if page<1{page=1};if page>1000000{page=1000000}
-  data:=dashboardData{Sort:sort,Direction:direction,Page:page}
-  jobs,e:=allJobs(db);if e!=nil{http.Error(w,"database unavailable",500);return}
-  data.Total=len(jobs)
-  var sourceTotal,sourceDone int64
-  active:=map[string]int64{}
-  candidate:=map[string]int64{}
-  for _,j:=range jobs{
-   sourceTotal+=j.Size
-   if j.Stage!="export_pending"&&j.Stage!="export_running"{sourceDone+=j.Size;data.ExportDone++;data.CSVBytes+=j.BytesCSV}
-   if !c.Gzip || j.Stage=="transfer_pending"||j.Stage=="transfer_running"||j.Stage=="done"{data.CompressDone++}
-   if j.Stage=="done"{data.TransferDone++;if j.BytesFinal>0{data.DeliveredBytes+=j.BytesFinal}else{data.DeliveredBytes+=j.BytesCSV}}
-   for _,x:=range []struct{stage,run,pending string}{{"export","export_running","export_pending"},{"gzip","gzip_running","gzip_pending"},{"transfer","transfer_running","transfer_pending"}}{
-    if j.Stage==x.run&&j.Size>active[x.stage]{active[x.stage]=j.Size}
-    if j.Stage==x.pending&&(candidate[x.stage]==0||j.Size<candidate[x.stage]){candidate[x.stage]=j.Size}
-   }
-  }
-  if sourceTotal>0{data.ExportPct=int(sourceDone*100/sourceTotal)}
-  if data.Total>0{data.CompressPct=data.CompressDone*100/data.Total;data.TransferPct=data.TransferDone*100/data.Total}
+  data,active,candidate,e:=dashboardStats(db,c)
+  if e!=nil{http.Error(w,"database unavailable",500);return}
+  data.Sort=sort;data.Direction=direction;data.Page=page
   stages:=[]struct{name,label string;workers int;multiplier float64;path string}{
    {"export","CSV staging",c.ExportWorkers,c.Multiplier,c.Stage},
    {"gzip","Gzip staging",c.GzipWorkers,1,c.Stage},
