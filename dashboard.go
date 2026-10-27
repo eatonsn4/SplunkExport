@@ -54,7 +54,7 @@ a{color:#87d3ff}th a{color:#e7efff;text-decoration:none}.status{color:#b8e1bd}
 {{if .Next}}<a href="/?page={{add .Page 1}}&sort={{.Sort}}&dir={{.Direction}}">Next</a>{{end}}</p>
 </div></body></html>`
 
-func serveDashboard(db *sql.DB,c Config){
+func dashboardHandler(db *sql.DB,c Config)http.Handler{
  tpl:=template.Must(template.New("dashboard").Funcs(template.FuncMap{"add":func(a,b int)int{return a+b},"sub":func(a,b int)int{return a-b}}).Parse(dashboardHTML))
  mux:=http.NewServeMux()
  mux.HandleFunc("/",func(w http.ResponseWriter,r *http.Request){
@@ -126,7 +126,10 @@ func serveDashboard(db *sql.DB,c Config){
   data.Prev=page>1
   if e:=tpl.Execute(w,data);e!=nil{log.Printf("dashboard template error: %v",e)}
  })
+ return mux
+}
+func serveDashboard(db *sql.DB,c Config){
  addr:=fmt.Sprintf("%s:%d",c.DashboardBind,c.DashboardPort)
  log.Printf("dashboard http://%s",addr)
- if e:=http.ListenAndServe(addr,mux);e!=nil{log.Printf("dashboard failed: %v",e)}
+ if e:=http.ListenAndServe(addr,dashboardHandler(db,c));e!=nil{log.Printf("dashboard failed: %v",e)}
 }
