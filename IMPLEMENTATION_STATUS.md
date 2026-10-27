@@ -12,7 +12,7 @@
 
 ## Important remaining gaps
 - SCP protocol remains unimplemented (an explicit error is returned).
-- Remote destination space checks and complete transfer reconciliation are incomplete.
+- SFTP remote-space probing via statvfs is implemented and used for admission when supported; SCP remote probing and complete transfer reconciliation are incomplete.
 - Scheduler now tries FIFO and skips candidates that cannot meet admission thresholds; rigorous starvation/fairness policy and scheduling concurrency tests are still needed.
 - All three interrupted running stages reset to pending and retry attempts are persisted. Local and SFTP final-destination conflicts now use SHA-256 content comparison. Gzip CRC/truncation validation and regression tests are added. More complete crash-safe reconciliation, backoff, and failure-injection tests remain unfinished.
 - Splunk exporttool arguments and hot-bucket exclusion need real Splunk/Windows integration tests.
