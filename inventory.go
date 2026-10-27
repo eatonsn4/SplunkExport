@@ -5,6 +5,8 @@ import (
  "log"
  "time"
  "database/sql"
+ "os"
+ "path/filepath"
 )
 
 // ingestDiscovery never resets a previously tracked bucket's processing state.
@@ -12,10 +14,20 @@ import (
 func ingestDiscovery(db *sql.DB,jobs []Job)(int,error){
  inserted:=0
  for _,j:=range jobs{
-  // The same bucket name can move between warm and cold paths. Preserve
-  // progress; only update its path while export has not started.
-  _,err:=db.Exec("UPDATE jobs SET source=?,source_size=? WHERE idx=? AND bucket=? AND stage='export_pending'",j.Source,j.Size,j.Index,j.Bucket)
-  if err!=nil{return inserted,err}
+  var oldSource,stage string
+  queryErr:=db.QueryRow("SELECT source,stage FROM jobs WHERE idx=? AND bucket=? LIMIT 1",j.Index,j.Bucket).Scan(&oldSource,&stage)
+  if queryErr!=nil&&queryErr!=sql.ErrNoRows{return inserted,queryErr}
+  if queryErr==nil{
+   if stage=="export_pending" {
+    newCold:=filepath.Base(filepath.Dir(j.Source))=="colddb"
+    oldCold:=filepath.Base(filepath.Dir(oldSource))=="colddb"
+    _,oldMissing:=os.Stat(oldSource)
+    if (newCold&&!oldCold)||(!oldCold&&os.IsNotExist(oldMissing))||(newCold&&oldCold){
+     if _,err:=db.Exec("UPDATE jobs SET source=?,source_size=? WHERE idx=? AND bucket=? AND stage='export_pending'",j.Source,j.Size,j.Index,j.Bucket);err!=nil{return inserted,err}
+    }
+   }
+   continue
+  }
   result,err:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",j.Index,j.Bucket,j.Source,j.Size)
   if err!=nil{return inserted,err}
   n,err:=result.RowsAffected();if err!=nil{return inserted,err}
