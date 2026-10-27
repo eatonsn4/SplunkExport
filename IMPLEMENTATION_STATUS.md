@@ -40,3 +40,9 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - The export, gzip, and transfer schedulers now claim jobs using a SQLite BEGIN IMMEDIATE transaction which reads the active worker count, active original-bucket maximum, pending candidates, and available capacity before changing the stage to running. This prevents parallel workers from independently admitting beyond the configured per-stage worker limit.
 - Added a concurrent 12-worker regression test with a configured three-worker pool. Local transfer admission now checks the destination filesystem (rather than the staging filesystem), and the destination root is created at startup.
 - Remote SFTP capacity probing currently occurs inside the transaction; performance/timeout, remote probe fallback, cross-process coordination, and real-world failure injection still require testing.
+
+## Dashboard and remote capacity update
+
+- The read-only paginated dashboard now displays individual persisted disk-wait records with free/required bytes and adds the local delivery destination's capacity panel. Disabled gzip is treated as a skipped/completed stage in progress counts.
+- SFTP free-space probing was moved outside SQLite BEGIN IMMEDIATE to prevent SSH latency from holding the database write lock. This is an advisory pre-admission sample and may become stale before the claim; real remote writes must still handle insufficient-space failures.
+- Remaining: test dashboard response and race scenarios, bounded remote probe cancellation, durable log suppression across restart, live Splunk and SSH-server integration tests.
