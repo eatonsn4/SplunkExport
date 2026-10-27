@@ -1,5 +1,5 @@
 package main
-import("database/sql";"fmt";_ "modernc.org/sqlite")
+import("database/sql";"fmt";"time";_ "modernc.org/sqlite")
 type Job struct{ID int64;Index,Bucket,Source,Stage,CSV,Final,Error string;Size,BytesCSV,BytesFinal int64;Attempts int}
 func openState(path string)(*sql.DB,error){
  db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
@@ -8,6 +8,7 @@ func openState(path string)(*sql.DB,error){
  "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '')",
  "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)",
  "CREATE UNIQUE INDEX IF NOT EXISTS jobs_identity ON jobs(idx,bucket)",
+ "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
  return db,nil
 }
@@ -30,11 +31,25 @@ func resetRunning(db *sql.DB)error{
  return e
 }
 
+func retryDelay(attempt int)time.Duration{
+ if attempt<1{attempt=1}
+ if attempt>11{attempt=11}
+ d:=time.Duration(1<<uint(attempt-1))*30*time.Second
+ if d>time.Hour{d=time.Hour}
+ return d
+}
 func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
- r,e:=db.Exec("UPDATE jobs SET stage=?,error=?,attempts=attempts+1 WHERE id=? AND stage=?",to,j.Error,id,from)
- if e!=nil{return e};n,e:=r.RowsAffected();if e!=nil{return e}
+ tx,e:=db.Begin();if e!=nil{return e};defer tx.Rollback()
+ r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=attempts+1 WHERE id=? AND stage=?",to,j.Error,id,from)
+ if e!=nil{return e}
+ n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
- return nil
+ var attempts int
+ if e=tx.QueryRow("SELECT attempts FROM jobs WHERE id=?",id).Scan(&attempts);e!=nil{return e}
+ next:=time.Now().Add(retryDelay(attempts)).Unix()
+ if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)
+ ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
+ return tx.Commit()
 }
 
 func markDiskWait(db *sql.DB,jobID int64,stage string,free,required uint64)error {
