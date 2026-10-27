@@ -76,7 +76,7 @@ func serveDashboard(db *sql.DB,c Config){
   for _,j:=range jobs{
    sourceTotal+=j.Size
    if j.Stage!="export_pending"&&j.Stage!="export_running"{sourceDone+=j.Size;data.ExportDone++;data.CSVBytes+=j.BytesCSV}
-   if c.Gzip&&(j.Stage=="transfer_pending"||j.Stage=="transfer_running"||j.Stage=="done"){data.CompressDone++}
+   if !c.Gzip || j.Stage=="transfer_pending"||j.Stage=="transfer_running"||j.Stage=="done"{data.CompressDone++}
    if j.Stage=="done"{data.TransferDone++;if j.BytesFinal>0{data.DeliveredBytes+=j.BytesFinal}else{data.DeliveredBytes+=j.BytesCSV}}
    for _,x:=range []struct{stage,run,pending string}{{"export","export_running","export_pending"},{"gzip","gzip_running","gzip_pending"},{"transfer","transfer_running","transfer_pending"}}{
     if j.Stage==x.run&&j.Size>active[x.stage]{active[x.stage]=j.Size}
@@ -104,7 +104,19 @@ func serveDashboard(db *sql.DB,c Config){
    }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
    data.Disks=append(data.Disks,panel)
   }
-  if c.Protocol!="local"{data.Disks=append(data.Disks,diskPanel{Name:"Remote destination",Free:"Unknown (server-dependent)",Required:"Unknown",Status:"Remote free-space query not yet implemented"})}
+  if c.Protocol=="local"{
+   panel:=diskPanel{Name:"Local delivery"}
+   if free,e:=diskFree(c.Destination);e==nil{
+    panel.Free=fmt.Sprintf("%.1f GiB",float64(free)/(1<<30))
+    largest:=active["transfer"];if candidate["transfer"]>largest{largest=candidate["transfer"]}
+    if candidate["transfer"]==0{panel.Required="N/A";panel.Status="No pending job"}else{
+     needed:=requiredSpace(largest,c.TransferWorkers,1,c.minBytes())
+     panel.Required=fmt.Sprintf("%.1f GiB",float64(needed)/(1<<30))
+     if free>=needed{panel.Status="Ready"}else{panel.Status="Waiting for space"}
+    }
+   }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
+   data.Disks=append(data.Disks,panel)
+  }else{data.Disks=append(data.Disks,diskPanel{Name:"Remote destination",Free:"Unknown or stale",Required:"Calculated at transfer admission",Status:"Remote probe is not performed by dashboard"})}
   query:="SELECT j.idx,j.bucket,j.source_size,j.stage,j.error,COALESCE(CAST(w.free_bytes AS TEXT),\'\'),COALESCE(CAST(w.required_bytes AS TEXT),\'\') FROM jobs j LEFT JOIN disk_waits w ON w.job_id=j.id ORDER BY j."+col+" "+direction+",j.id ASC LIMIT ? OFFSET ?"
   rows,e:=db.QueryContext(r.Context(),query,101,(page-1)*100)
   if e!=nil{http.Error(w,"database query unavailable",500);return}
