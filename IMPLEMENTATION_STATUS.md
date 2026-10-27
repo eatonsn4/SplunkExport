@@ -22,3 +22,8 @@
 - Security and operational review of secrets, file paths, and daemonization is still required.
 
 Passing a Go build is not equivalent to migration readiness. See the project README for the acceptance criteria.
+
+## Latest test additions
+
+- Added a Unix mock-exporttool end-to-end test covering export, simulated gzip interruption/restart, gzip verification, local delivery and post-stage cleanup. It does not exercise a real Splunk installation or remote SSH destination.
+- CI checks on both Linux and Windows remain the build gate. The latest integration-test commit must pass before it can be called validated.
