@@ -101,6 +101,7 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
  st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
  if _,statErr:=os.Stat(final);statErr==nil{
+  if c.Fresh{return fmt.Errorf("fresh run staged CSV already exists: %s",final)}
   // The process may have crashed after publishing the CSV but before
   // committing its SQLite transition. Never silently overwrite it.
   same,compareErr:=sameFileSHA256(tmp,final)
