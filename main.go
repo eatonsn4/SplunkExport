@@ -58,6 +58,7 @@ func stageNames(name string)(string,string) {
 func workLoop(ctx context.Context,c Config,stage,host string,process func(context.Context,Config,Job,string)error){
  db,err:=openState(c.DB);if err!=nil{log.Printf("%s database error: %v",stage,err);return};defer db.Close()
  pending,running:=stageNames(stage)
+ lastDiskLog:=map[int64]time.Time{}
  for {
   if ctx.Err()!=nil{return}
   jobs,err:=allJobs(db);if err!=nil{log.Printf("scheduler: %v",err);return}
@@ -97,12 +98,18 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
    if e!=nil{log.Printf("%s disk check: %v",stage,e);break}
    if ok{selected=&jobs[i];break}
    free,need=available,required
+   if e:=markDiskWait(db,j.ID,stage,available,required);e!=nil{log.Printf("persist disk wait %s: %v",j.Bucket,e)}
+   if time.Since(lastDiskLog[j.ID])>=5*time.Minute{
+    log.Printf("deferred disk stage=%s bucket=%s free=%d required=%d",stage,j.Bucket,available,required)
+    lastDiskLog[j.ID]=time.Now()
+   }
   }
   if selected==nil{
    if need>0{log.Printf("%s waiting for space: free=%d needed=%d",stage,free,need)}
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
   job:=*selected
+  if e:=clearDiskWait(db,job.ID);e!=nil{log.Printf("clear disk wait %s: %v",job.Bucket,e)}
   if err=transition(db,job.ID,pending,running,job);err!=nil{
    // Another worker has already claimed this job.
    continue
