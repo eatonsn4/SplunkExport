@@ -73,3 +73,13 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - Only buckets under `colddb` are discovered by default. Explicit `include_warm=true` in INI or `--include-warm` on CLI also enables closed warm buckets under `db`. Hot buckets remain excluded.
 - The periodic discovery loop respects the same scope; a warm bucket becomes eligible on moving to `colddb` even with cold-only mode.
 - SQLite unique index on `(idx,bucket)` retains one logical job regardless of whether it previously appeared in warm or cold. A regression test covers both discovery modes.
+
+## Reliability and release updates
+
+- Fixed Go syntax in the dashboard SQL and a concurrent-test fixture that duplicated bucket identities; follow-up cross-platform CI passed before further updates.
+- Added persistent exponential failed-job retry scheduling (30 seconds to one hour); disk deferrals are separate and retry indefinitely.
+- Dashboard progress now uses SQLite aggregate queries rather than reading every job into memory.
+- Fresh-mode delivery rejects existing local and SSH outputs.
+- Sample mode writes at most 100 CSV event rows, using a full temporary export first. It does not alter migration jobs, but is not a low-disk-cost sample and exporttool flags remain unverified.
+- Manual/tag-triggered Linux amd64 and Windows amd64 release binary workflow added, with SHA-256 checksums.
+- Newest changes still await CI confirmation. Live Splunk, SCP/SFTP integration, and sustained failure injection have not been verified.
