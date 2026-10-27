@@ -11,6 +11,17 @@ SplunkExport is a planned Go CLI utility for high-throughput, resumable export o
 - Persist progress in **SQLite using a pure-Go driver**, recover from interruption, and prevent unintended duplicate remote deliveries.
 - Minimize runtime and build dependencies; support the **latest two major Splunk Enterprise versions** at the time of release, with an explicitly tested compatibility matrix.
 
+## Linux and Windows parity
+
+SplunkExport must run **directly on each local Splunk indexer**, whether that indexer uses Linux or Windows, with **identical features and operational behavior**. There is no Windows-only remote-bucket-reader mode or reduced-feature edition.
+
+- Build native binaries for Linux amd64 (`splunkexport`) and Windows amd64 (`splunkexport.exe`) from one Go codebase.
+- Share CLI option names, INI keys/defaults and precedence; local bucket discovery and fallback rules; non-hot-bucket safety; CSV layout (hostname/index/bucket); export, compression and SCP/SFTP workers; admission formulas; smaller-job scheduling and periodic space retries; validation; SQLite persistence; fresh/resume semantics; cleanup/retention; sample mode; logging; and the read-only HTTP dashboard.
+- Keep platform differences internal: executable discovery (`splunk` vs. `splunk.exe`), default Splunk installation and index paths, drive-letter/UNC path handling, free-disk-space APIs, process/signal handling and detached execution. Use Go OS-specific files/build tags only where necessary.
+- Both platforms must run independently in the background after the initiating terminal/SSH session ends. Provide documented Linux launch methods and a supported Windows detached/Task Scheduler or service launch method, without changing application semantics.
+- Use identical SQLite schemas and state transitions; any persisted paths must be represented safely for each OS. Avoid Unix-specific shell assumptions in command execution.
+- Exercise equivalent unit/integration and crash/restart tests on both OSes. Verify `exporttool` availability and CSV export semantics on each supported Splunk/OS combination rather than assuming parity in the Splunk utility itself.
+
 ## Export approach
 
 An example of the intended direct bucket export technique (actual command syntax and output shape must be verified against supported Splunk versions):
@@ -162,7 +173,7 @@ The first production release must:
 - Resume after crash, termination, and SSH disconnection without silently duplicating deliveries.
 - Support both INI configuration and overriding CLI flags, including stage-retention and optional read-only HTTP dashboard settings.
 - Provide actual-event sample CSV output and detailed operational logs.
-- Target and test the latest two major Splunk Enterprise versions.
+- Target and test the latest two major Splunk Enterprise versions on both Linux and Windows indexers, with feature parity across both binaries.
 
 ## Remaining design details
 
