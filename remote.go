@@ -61,6 +61,19 @@ func deliverRemote(ctx context.Context,c Config,source,rel string)error{
  return fmt.Errorf("unsupported remote transport %q",strings.TrimSpace(c.Protocol))
 }
 
+// remoteFreeSpace returns the remote destination's available bytes when the
+// SFTP server implements the OpenSSH statvfs extension.
+func remoteFreeSpace(c Config)(uint64,error){
+ verify,err:=knownhosts.New(c.KnownHosts);if err!=nil{return 0,err}
+ client,err:=ssh.Dial("tcp",c.RemoteHost+":"+strconv.Itoa(c.RemotePort),&ssh.ClientConfig{
+ User:c.RemoteUser,Auth:[]ssh.AuthMethod{ssh.Password(c.RemotePassword)},
+ HostKeyCallback:verify,Timeout:20*time.Second,
+ });if err!=nil{return 0,err};defer client.Close()
+ s,err:=sftp.NewClient(client);if err!=nil{return 0,err};defer s.Close()
+ v,err:=s.StatVFS(c.RemotePath);if err!=nil{return 0,err}
+ return v.FreeSpace(),nil
+}
+
 func verifyExistingRemote(s *sftp.Client,local,remote string)error{
  src,err:=os.Open(local);if err!=nil{return err};defer src.Close()
  remoteFile,err:=s.Open(remote);if err!=nil{return err};defer remoteFile.Close()
