@@ -6,7 +6,8 @@ func openState(path string)(*sql.DB,error){
  db.SetMaxOpenConns(1)
  for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=5000",
  "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '')",
- "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)",
+ "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
  return db,nil
 }
 func addJob(db *sql.DB,j Job)error{_,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT(source) DO NOTHING",j.Index,j.Bucket,j.Source,j.Size);return e}
@@ -33,4 +34,15 @@ func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
  if e!=nil{return e};n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
  return nil
+}
+
+func markDiskWait(db *sql.DB,jobID int64,stage string,free,required uint64)error {
+ _,err:=db.Exec(`INSERT INTO disk_waits(job_id,stage,free_bytes,required_bytes,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+ ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,free_bytes=excluded.free_bytes,required_bytes=excluded.required_bytes,updated_at=CURRENT_TIMESTAMP`,
+ jobID,stage,int64(free),int64(required))
+ return err
+}
+func clearDiskWait(db *sql.DB,jobID int64)error {
+ _,err:=db.Exec("DELETE FROM disk_waits WHERE job_id=?",jobID)
+ return err
 }
