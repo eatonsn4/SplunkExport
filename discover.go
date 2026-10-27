@@ -39,6 +39,5 @@ func discover(ctx context.Context,c Config)([]Job,error){
    }
   }
  }
- if len(out)==0{return nil,fmt.Errorf("no eligible buckets found")}
  return out,nil
 }
