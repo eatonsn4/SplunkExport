@@ -9,7 +9,7 @@ import(
  "strconv"
 )
 
-type dashboardRow struct{ Index,Bucket,Stage,Error string; Size,CSVBytes int64 }
+type dashboardRow struct{ Index,Bucket,Stage,Error,DiskWait string; Size,CSVBytes int64 }
 type diskPanel struct{ Name,Free,Required,Status string }
 type dashboardData struct{
  Rows []dashboardRow
@@ -47,8 +47,8 @@ a{color:#87d3ff}th a{color:#e7efff;text-decoration:none}.status{color:#b8e1bd}
 <th><a href="/?sort=bucket&dir={{if eq .Direction "asc"}}desc{{else}}asc{{end}}">Filename</a></th>
 <th><a href="/?sort=source_size&dir={{if eq .Direction "asc"}}desc{{else}}asc{{end}}">Source bytes</a></th>
 <th><a href="/?sort=stage&dir={{if eq .Direction "asc"}}desc{{else}}asc{{end}}">Stage</a></th>
-<th>Error</th></tr></thead><tbody>{{range .Rows}}
-<tr><td>{{.Index}}</td><td>{{.Bucket}}</td><td>{{.Size}}</td><td>{{.Stage}}</td><td>{{.Error}}</td></tr>
+<th>Disk wait</th><th>Error</th></tr></thead><tbody>{{range .Rows}}
+<tr><td>{{.Index}}</td><td>{{.Bucket}}</td><td>{{.Size}}</td><td>{{.Stage}}</td><td>{{.DiskWait}}</td><td>{{.Error}}</td></tr>
 {{end}}</tbody></table>
 <p>Page {{.Page}} {{if .Prev}}<a href="/?page={{sub .Page 1}}&sort={{.Sort}}&dir={{.Direction}}">Previous</a>{{end}}
 {{if .Next}}<a href="/?page={{add .Page 1}}&sort={{.Sort}}&dir={{.Direction}}">Next</a>{{end}}</p>
@@ -105,10 +105,10 @@ func serveDashboard(db *sql.DB,c Config){
    data.Disks=append(data.Disks,panel)
   }
   if c.Protocol!="local"{data.Disks=append(data.Disks,diskPanel{Name:"Remote destination",Free:"Unknown (server-dependent)",Required:"Unknown",Status:"Remote free-space query not yet implemented"})}
-  query:="SELECT idx,bucket,source_size,stage,error FROM jobs ORDER BY "+col+" "+direction+",id ASC LIMIT ? OFFSET ?"
+  query:="SELECT j.idx,j.bucket,j.source_size,j.stage,j.error,COALESCE(CAST(w.free_bytes AS TEXT),\'\'),COALESCE(CAST(w.required_bytes AS TEXT),\'\') FROM jobs j LEFT JOIN disk_waits w ON w.job_id=j.id ORDER BY j."+col+" "+direction+",j.id ASC LIMIT ? OFFSET ?"
   rows,e:=db.QueryContext(r.Context(),query,101,(page-1)*100)
   if e!=nil{http.Error(w,"database query unavailable",500);return}
-  for rows.Next(){var row dashboardRow;if e:=rows.Scan(&row.Index,&row.Bucket,&row.Size,&row.Stage,&row.Error);e!=nil{break};data.Rows=append(data.Rows,row)}
+  for rows.Next(){var row dashboardRow;var free,need string;if e:=rows.Scan(&row.Index,&row.Bucket,&row.Size,&row.Stage,&row.Error,&free,&need);e!=nil{break};if need!=""{row.DiskWait="Waiting: free "+free+" B; required "+need+" B"};data.Rows=append(data.Rows,row)}
   rows.Close()
   if len(data.Rows)>100{data.Next=true;data.Rows=data.Rows[:100]}
   data.Prev=page>1
