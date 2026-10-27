@@ -12,7 +12,7 @@ func TestAtomicClaimsRespectWorkerCap(t *testing.T){
  dir:=t.TempDir()
  db,err:=openState(filepath.Join(dir,"state.db"));if err!=nil{t.Fatal(err)};defer db.Close()
  for i:=0;i<12;i++{
-  j:=Job{Index:"test",Bucket:"b",Source:string(rune('a'+i)),Size:1}
+  j:=Job{Index:"test",Bucket:string(rune('a'+i)),Source:string(rune('a'+i)),Size:1}
   if err=addJob(db,j);err!=nil{t.Fatal(err)}
  }
  c:=defaults();c.Stage=dir;c.ExportWorkers=3;c.MinFreeGB=0
