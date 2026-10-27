@@ -34,3 +34,9 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - Persisted stage-specific per-job insufficient-disk details in a separate SQLite disk_waits table. Every deferred job is logged with free/required bytes, with worker-local five-minute reminder suppression. The waiting record is cleared after a successful claim.
 - Disk wait information is not yet shown in the dashboard; the scheduler still needs stronger transactionally serialized admission checks under concurrent workers and shared filesystems.
 - These changes require the newest Linux/Windows CI run to pass before being regarded as verified.
+
+## Serialized admission update
+
+- The export, gzip, and transfer schedulers now claim jobs using a SQLite BEGIN IMMEDIATE transaction which reads the active worker count, active original-bucket maximum, pending candidates, and available capacity before changing the stage to running. This prevents parallel workers from independently admitting beyond the configured per-stage worker limit.
+- Added a concurrent 12-worker regression test with a configured three-worker pool. Local transfer admission now checks the destination filesystem (rather than the staging filesystem), and the destination root is created at startup.
+- Remote SFTP capacity probing currently occurs inside the transaction; performance/timeout, remote probe fallback, cross-process coordination, and real-world failure injection still require testing.
