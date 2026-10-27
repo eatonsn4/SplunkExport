@@ -117,7 +117,7 @@ func dashboardHandler(db *sql.DB,c Config)http.Handler{
    }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
    data.Disks=append(data.Disks,panel)
   }else{data.Disks=append(data.Disks,diskPanel{Name:"Remote destination",Free:"Unknown or stale",Required:"Calculated at transfer admission",Status:"Remote probe is not performed by dashboard"})}
-  query:="SELECT j.idx,j.bucket,j.source_size,j.stage,j.error,COALESCE(CAST(w.free_bytes AS TEXT),\'\'),COALESCE(CAST(w.required_bytes AS TEXT),\'\') FROM jobs j LEFT JOIN disk_waits w ON w.job_id=j.id ORDER BY j."+col+" "+direction+",j.id ASC LIMIT ? OFFSET ?"
+  query:="SELECT j.idx,j.bucket,j.source_size,j.stage,j.error,COALESCE(CAST(w.free_bytes AS TEXT),''),COALESCE(CAST(w.required_bytes AS TEXT),'') FROM jobs j LEFT JOIN disk_waits w ON w.job_id=j.id ORDER BY j."+col+" "+direction+",j.id ASC LIMIT ? OFFSET ?"
   rows,e:=db.QueryContext(r.Context(),query,101,(page-1)*100)
   if e!=nil{http.Error(w,"database query unavailable",500);return}
   for rows.Next(){var row dashboardRow;var free,need string;if e:=rows.Scan(&row.Index,&row.Bucket,&row.Size,&row.Stage,&row.Error,&free,&need);e!=nil{break};if need!=""{row.DiskWait="Waiting: free "+free+" B; required "+need+" B"};data.Rows=append(data.Rows,row)}
