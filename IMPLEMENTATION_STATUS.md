@@ -12,7 +12,7 @@
 - Added SQLite restart/retry tests and gzip test (new tests still require CI confirmation).
 
 ## Important remaining gaps
-- Legacy SCP transport is now wired into the delivery pipeline using the SSH sink protocol with acknowledgments and no-clobber finalization; it still needs real-server integration testing and crash-after-finalization reconciliation.
+- Legacy SCP transport is now wired into the delivery pipeline using the SSH sink protocol with acknowledgments and no-clobber finalization; it still needs real-server integration testing; existing finalized files can now be reconciled with a remote sha256sum/shasum digest if the destination supports those commands.
 - SFTP remote-space probing via statvfs is implemented and used for admission when supported; SCP remote probing and complete transfer reconciliation remain incomplete.
 - Scheduler now tries FIFO and skips candidates that cannot meet admission thresholds; rigorous starvation/fairness policy and scheduling concurrency tests are still needed.
 - All three interrupted running stages reset to pending and retry attempts are persisted. Local and SFTP final-destination conflicts now use SHA-256 content comparison. Gzip CRC/truncation validation and regression tests are added. More complete crash-safe reconciliation, backoff, and failure-injection tests remain unfinished.
