@@ -43,7 +43,7 @@ Use the indexer's operating-system hostname as the top-level directory. The nami
 
 A persistent bounded pipeline should support these stages:
 
-1. Discover and record eligible local buckets and their source sizes; retain the largest discovered bucket size for export disk-space admission checks.
+1. Discover and record eligible local buckets and their original source sizes for per-pool disk-space admission checks.
 2. Export each bucket to a staging CSV (without blocking independent completed-file transfers).
 3. Perform fast validation; reject incomplete or unusable artifacts.
 4. Optionally gzip the validated CSV as a separate worker stage; by default, delete the original CSV **only after** successful gzip creation and validation.
@@ -59,23 +59,26 @@ Use thread-safe/worker-safe queues and database transactions. Bound outstanding 
 
 ### Per-worker job-start disk-space admission checks
 
-During discovery, record the disk size of every eligible local Splunk bucket and determine **L = the largest discovered original Splunk bucket size**. Use that **same L for every new job** in all worker pools, irrespective of which bucket or CSV that individual worker handles. Use the *configured maximum worker count* for the relevant pool, not the current number of busy workers.
+At discovery, record each eligible bucket's original on-disk size. **Each worker pool independently checks space immediately before starting its next job**, using only the files **currently active in that pool plus the candidate job about to start**. Pending files that are not about to start must **not** influence the calculation. A larger bucket elsewhere in the queue must not delay smaller jobs.
 
-Before **each worker starts a new job**, apply the corresponding stage check:
+For each pool define `L` as **the largest original Splunk bucket size among that pool's currently running jobs and the candidate job**; define `W` as **that pool's maximum configured worker count** (not its current active count). Each stage independently applies:
 
-| Pool | Required free space to admit the next job |
-| --- | --- |
-| Export (local staging filesystem) | **max(3 × L × configured export workers, minimum free space)** |
-| Compression (local staging filesystem) | **max(L × configured compression workers, minimum free space)** |
-| Remote SCP/SFTP transfer (remote destination filesystem, when obtainable) | **max(L × configured transfer workers, minimum free space)** |
+| Worker pool | Filesystem checked | Minimum available space before starting next job |
+| --- | --- | --- |
+| Export | Local CSV staging filesystem | **max(3 × L × configured export workers, configured minimum free space)** |
+| Compression | Local compression/staging filesystem | **max(L × configured compression workers, configured minimum free space)** |
+| SCP/SFTP transfer | Remote destination filesystem, if free space is queryable | **max(L × configured transfer workers, configured minimum free space)** |
 
-- The minimum free-space floor defaults to **10 GiB**, configurable in INI or CLI, and applies to each check.
-- The **compression check must not use the actual CSV size**; use original maximum Splunk bucket size **L**. Do not estimate CSV output sizes or gzip output sizes for these admission checks.
-- The transfer-stage check concerns **free space at the remote destination** (not local staging space) and should be performed **when the transport/server makes that information available**. If reliable remote free-space information is unavailable, log this once / clearly and continue transfers without a remote-space admission check; do not pretend a successful check took place. Remote protocols may differ in whether remote free space can be queried.
-- If a stage's free-space check fails, **do not start another job in that pool**. Periodically retry the check and resume automatically once adequate free space is available. Do not busy-wait.
-- Admission checks only control **starting** new work. Do **not** interrupt an already-running export, gzip operation, or transfer when space subsequently decreases.
-- Remote transfer workers may continue while **local staging** disk space is low if successful transfer frees space under the configured cleanup policy; they remain subject to a remote destination space check when obtainable. For local destinations, apply applicable local disk-space safeguards and do not assume remote-space exemptions.
-- Record and report any filesystem-full errors from active jobs, preserving durable recovery state. These checks are conservative heuristics, not a guarantee against disk exhaustion, particularly with multiple simultaneous stages.
+All stages use the **original Splunk bucket size**, not intermediate CSV or gzip sizes, for the formula. Track source bucket identity and size through the queues. The default configurable minimum free-space floor is **10 GiB**, configurable via INI and CLI. These checks intentionally approximate usage; they are not a precise disk-space reservation system.
+
+**Example:** Export has a maximum of 3 workers, two active jobs from 10 GB and 12 GB buckets, and a candidate job from a 14 GB bucket. `L = 14 GB`; required local free space is **14 × 3 × 3 = 126 GB** (or the configured floor if larger). A queued 50 GB bucket does **not** affect this check until that bucket becomes the candidate or is actively running.
+
+- **Only check before starting a job**; no work already running is paused or canceled because free space falls later.
+- When a pool fails its admission check, do not start that candidate; periodically recheck free space and try again. The other worker pools operate independently and do **not** incorporate each other's active files or disk-space formula into their own calculations. This deliberately allows natural self-throttling as local staging fills and space is reclaimed.
+- If a larger active job completes, subsequent checks use the updated active set. If a different candidate is selected, compute the threshold for that candidate. Do not use the globally largest discovered bucket as a fixed threshold.
+- Remote transfer destination space is checked **if the remote server/protocol exposes reliable free-space data**. If it is not available, clearly log that remote space cannot be checked and continue without this admission check.
+- Remote transfers may continue when **local** staging space is low, so they can clear staging space after successful completion and default cleanup. A local destination is not treated as a remote transfer for this exception.
+- Persist errors and state for safe retry if any filesystem runs out of space during an already-running job. The application should self-throttle as successful transfers release local disk.
 
 ## Validation at migration scale
 
@@ -146,7 +149,7 @@ The first production release must:
 - Run per indexer and emit CSVs in the hostname/index/bucket layout.
 - Optionally gzip before SCP/SFTP delivery.
 - Use distinct configurable export, compression, and transfer concurrency controls.
-- Enforce per-job-start checks based on the largest discovered original bucket: 3×L×export-workers locally, L×compression-workers locally, and L×transfer-workers at the remote destination when free-space querying is supported; apply the configurable 10 GiB default floor, retry failed admission checks periodically, and never pause running jobs.
+- Enforce independent per-pool start checks using **L = largest original bucket among active jobs in that pool plus the candidate job**, not the largest discovered bucket: 3×L×export-workers locally, L×compression-workers locally, and L×transfer-workers remotely when space querying is supported; apply the 10 GiB default floor, recheck failed admission periodically, and never pause running jobs.
 - Validate cheaply, queue continuously, and retry failed work safely.
 - Resume after crash, termination, and SSH disconnection without silently duplicating deliveries.
 - Support both INI configuration and overriding CLI flags, including stage-retention and optional read-only HTTP dashboard settings.
