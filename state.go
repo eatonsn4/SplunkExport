@@ -1,0 +1,21 @@
+package main
+import("database/sql";"fmt";_ "modernc.org/sqlite")
+type Job struct{ID int64;Index,Bucket,Source,Stage,CSV,Final,Error string;Size,BytesCSV,BytesFinal int64;Attempts int}
+func openState(path string)(*sql.DB,error){
+ db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
+ db.SetMaxOpenConns(1)
+ for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=5000",
+ "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '')",
+ "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ return db,nil
+}
+func addJob(db *sql.DB,j Job)error{_,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT(source) DO NOTHING",j.Index,j.Bucket,j.Source,j.Size);return e}
+func allJobs(db *sql.DB)([]Job,error){
+ rows,e:=db.Query("SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error FROM jobs ORDER BY source_size ASC");if e!=nil{return nil,e};defer rows.Close()
+ out:=[]Job{};for rows.Next(){var j Job;if e:=rows.Scan(&j.ID,&j.Index,&j.Bucket,&j.Source,&j.Size,&j.Stage,&j.CSV,&j.Final,&j.BytesCSV,&j.BytesFinal,&j.Attempts,&j.Error);e!=nil{return nil,e};out=append(out,j)}
+ return out,rows.Err()
+}
+func transition(db *sql.DB,id int64,from,to string,j Job)error{
+ r,e:=db.Exec("UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from);if e!=nil{return e};n,_:=r.RowsAffected();if n!=1{return fmt.Errorf("transition rejected %d",id)};return nil
+}
+func resetRunning(db *sql.DB)error{_,e:=db.Exec("UPDATE jobs SET stage='export_pending' WHERE stage='export_running'");return e}
