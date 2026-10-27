@@ -59,3 +59,11 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - A regression test checks that the scheduler finds a fitting candidate after more than 256 oversized queued buckets. Large capacity values are clamped when stored in signed SQLite integer status fields.
 - For the time being, treat Splunk exporttool invocation and its CSV output as an **explicit unverified assumption**. This is not evidence that the command syntax works on actual Splunk releases.
 - Outstanding scalability task: dashboard aggregation still loads all jobs into memory; convert to SQL aggregate queries before production deployments with very large bucket counts.
+
+## Continuous bucket inventory
+
+- Every independently running indexer maintains a complete, durable SQLite inventory of discovered eligible jobs, including completed, pending and retrying stages; CSV data remains on disk, not in SQLite.
+- Initial discovery is followed by periodic warm/cold bucket rescans (default 60 seconds, `discovery_seconds=0` disables). Idle workers keep polling to accept new jobs. An initially empty inventory is allowed.
+- Newly discovered jobs are inserted idempotently; existing progress is never reset. Logical index+bucket names are checked as well as paths to avoid duplicate exports if a bucket moves from warm to cold. Pending jobs may update their source path after a move.
+- This continuous mode intentionally stays running until interrupted; set discovery interval to zero for a finite one-shot run.
+- Live indexer testing and protection against filesystem races during hot-to-warm and warm-to-cold transitions remain prerequisites for production.
