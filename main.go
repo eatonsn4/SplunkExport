@@ -138,7 +138,7 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
    // An interrupted run can leave a complete destination with no SQLite
    // completion record. Reconcile it by matching the staged byte length.
    same,checkErr:=sameFileSHA256(source,target)
-   if checkErr!=nil||!same{return e}
+   if c.Fresh||checkErr!=nil||!same{return e}
   }
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
