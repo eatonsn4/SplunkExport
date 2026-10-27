@@ -18,6 +18,7 @@ type Config struct {
  Splunk string
  IndexRoot string
  Indexes string
+ IncludeWarm bool
  Stage string
  DB string
  Destination string
@@ -69,7 +70,7 @@ func loadConfig(args []string) (Config,error) {
   for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"discovery_seconds",&c.DiscoverySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
   for _,x:=range []struct{k string;p *float64}{{"min_free_gb",&c.MinFreeGB},{"export_space_multiplier",&c.Multiplier}} {if e:=readFloat(x.k,x.p);e!=nil{return c,e}}
   if ds:=cfg.Section("disk");ds.HasKey("export_space_multiplier"){v,e:=ds.Key("export_space_multiplier").Float64();if e!=nil{return c,e};c.Multiplier=v}
-  for _,x:=range []struct{k string;p *bool}{{"gzip",&c.Gzip},{"keep_csv",&c.KeepCSV},{"keep_final",&c.KeepFinal},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
+  for _,x:=range []struct{k string;p *bool}{{"include_warm",&c.IncludeWarm},{"gzip",&c.Gzip},{"keep_csv",&c.KeepCSV},{"keep_final",&c.KeepFinal},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
  }
  fs:=flag.NewFlagSet("splunkexport",flag.ContinueOnError)
  _=fs.String("config",configPath,"INI configuration file")
@@ -89,6 +90,7 @@ func loadConfig(args []string) (Config,error) {
  fs.IntVar(&c.ExportWorkers,"export-workers",c.ExportWorkers,"export workers")
  fs.IntVar(&c.GzipWorkers,"gzip-workers",c.GzipWorkers,"gzip workers")
  fs.IntVar(&c.TransferWorkers,"transfer-workers",c.TransferWorkers,"transfer workers")
+ fs.BoolVar(&c.IncludeWarm,"include-warm",c.IncludeWarm,"include closed warm buckets; default cold only")
  fs.BoolVar(&c.Gzip,"gzip",c.Gzip,"compress CSV before delivery")
  fs.BoolVar(&c.KeepCSV,"keep-csv",c.KeepCSV,"retain CSV after gzip")
  fs.BoolVar(&c.KeepFinal,"keep-final",c.KeepFinal,"retain staged final output after delivery")
