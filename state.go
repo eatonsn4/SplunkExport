@@ -11,11 +11,26 @@ func openState(path string)(*sql.DB,error){
 }
 func addJob(db *sql.DB,j Job)error{_,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT(source) DO NOTHING",j.Index,j.Bucket,j.Source,j.Size);return e}
 func allJobs(db *sql.DB)([]Job,error){
- rows,e:=db.Query("SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error FROM jobs ORDER BY source_size ASC");if e!=nil{return nil,e};defer rows.Close()
+ rows,e:=db.Query("SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error FROM jobs ORDER BY id ASC");if e!=nil{return nil,e};defer rows.Close()
  out:=[]Job{};for rows.Next(){var j Job;if e:=rows.Scan(&j.ID,&j.Index,&j.Bucket,&j.Source,&j.Size,&j.Stage,&j.CSV,&j.Final,&j.BytesCSV,&j.BytesFinal,&j.Attempts,&j.Error);e!=nil{return nil,e};out=append(out,j)}
  return out,rows.Err()
 }
 func transition(db *sql.DB,id int64,from,to string,j Job)error{
  r,e:=db.Exec("UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from);if e!=nil{return e};n,_:=r.RowsAffected();if n!=1{return fmt.Errorf("transition rejected %d",id)};return nil
 }
-func resetRunning(db *sql.DB)error{_,e:=db.Exec("UPDATE jobs SET stage='export_pending' WHERE stage='export_running'");return e}
+func resetRunning(db *sql.DB)error{
+ _,e:=db.Exec(`UPDATE jobs SET stage=CASE stage
+ WHEN 'export_running' THEN 'export_pending'
+ WHEN 'gzip_running' THEN 'gzip_pending'
+ WHEN 'transfer_running' THEN 'transfer_pending'
+ ELSE stage END
+ WHERE stage IN ('export_running','gzip_running','transfer_running')`)
+ return e
+}
+
+func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
+ r,e:=db.Exec("UPDATE jobs SET stage=?,error=?,attempts=attempts+1 WHERE id=? AND stage=?",to,j.Error,id,from)
+ if e!=nil{return e};n,e:=r.RowsAffected();if e!=nil{return e}
+ if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
+ return nil
+}
