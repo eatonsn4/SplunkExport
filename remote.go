@@ -124,7 +124,7 @@ func sendSCP(ctx context.Context,c Config,source,rel string)error{
  temporary:=remote+".splunkexport-part"
  if err=execRemote(ctx,client,"mkdir -p -- "+quoteRemote(path.Dir(remote)));err!=nil{return err}
  if err=execRemote(ctx,client,"test ! -e "+quoteRemote(remote));err!=nil{
-  return fmt.Errorf("SCP remote final path already exists or cannot be checked: %s",remote)
+  return verifySCPExisting(ctx,client,source,remote)
  }
  input,err:=os.Open(source);if err!=nil{return err};defer input.Close()
  stat,err:=input.Stat();if err!=nil{return err}
@@ -149,4 +149,21 @@ func sendSCP(ctx context.Context,c Config,source,rel string)error{
  // hard-link creation; do not use mv or rename that could replace existing data.
  if err=execRemote(ctx,client,"ln -- "+quoteRemote(temporary)+" "+quoteRemote(remote));err!=nil{return err}
  return execRemote(ctx,client,"rm -- "+quoteRemote(temporary))
+}
+
+func verifySCPExisting(ctx context.Context,client *ssh.Client,local,remote string)error{
+ digest,err:=hashFile(local);if err!=nil{return err}
+ cmd:="sha256sum -- "+quoteRemote(remote)
+ sess,err:=client.NewSession();if err!=nil{return err}
+ out,runErr:=sess.CombinedOutput(cmd);_ =sess.Close()
+ if runErr!=nil{
+  sess,err=client.NewSession();if err!=nil{return err}
+  out,runErr=sess.CombinedOutput("shasum -a 256 -- "+quoteRemote(remote));_ =sess.Close()
+  if runErr!=nil{return fmt.Errorf("SCP remote digest unavailable: %w",runErr)}
+ }
+ parts:=strings.Fields(string(out))
+ if len(parts)<1||!strings.EqualFold(parts[0],fmt.Sprintf("%x",digest[:])){
+  return fmt.Errorf("SCP existing final output conflicts: %s",remote)
+ }
+ return nil
 }
