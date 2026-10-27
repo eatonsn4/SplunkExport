@@ -20,6 +20,7 @@ func run()error {
  c,err:=loadConfig(os.Args[1:]);if err!=nil{return err}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
+ if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
  if err=os.MkdirAll(filepath.Dir(c.DB),0750);err!=nil{return err}
  if c.Fresh {
   for _,suffix:=range []string{"","-wal","-shm"} {
