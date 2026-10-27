@@ -31,6 +31,7 @@ func run()error {
  if err=resetRunning(db);err!=nil{return err}
  discovered,err:=discover(ctx,c);if err!=nil{return err}
  for _,j:=range discovered{if err=addJob(db,j);err!=nil{return err}}
+ if c.DiscoverySeconds>0{go periodicDiscovery(ctx,c)}
  if c.Dashboard {go serveDashboard(db,c)}
  if c.Sample{return fmt.Errorf("sample mode not implemented; production work remains")}
  host,err:=os.Hostname();if err!=nil{return err}
@@ -63,7 +64,10 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
  for {
   if ctx.Err()!=nil{return}
   unfinished,checkErr:=unfinishedJobs(db);if checkErr!=nil{log.Printf("scheduler: %v",checkErr);return}
-  if !unfinished{return}
+  if !unfinished{
+   if c.DiscoverySeconds==0{return}
+   select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
+  }
   job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
   if e!=nil{log.Printf("admission failed stage=%s: %v",stage,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
   if !claimed{
