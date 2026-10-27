@@ -28,7 +28,9 @@ func discover(ctx context.Context,c Config)([]Job,error){
  out:=[]Job{};seen:=map[string]bool{}
  for idx,p:=range paths{
   if len(allow)>0&&!allow[idx]{continue}
-  for _,part:=range []string{"db","colddb"}{
+  parts:=[]string{"colddb"}
+  if c.IncludeWarm{parts=append(parts,"db")}
+  for _,part:=range parts{
    dir:=filepath.Join(p,part);entries,e:=os.ReadDir(dir);if e!=nil{continue}
    for _,entry:=range entries{
     if !entry.IsDir()||(!strings.HasPrefix(entry.Name(),"db_")&&!strings.HasPrefix(entry.Name(),"rb_")){continue}
