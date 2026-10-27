@@ -31,7 +31,7 @@ func run()error {
  discovered,err:=discover(ctx,c);if err!=nil{return err}
  for _,j:=range discovered{if err=addJob(db,j);err!=nil{return err}}
  if c.Dashboard {go serveDashboard(db,c)}
- if c.Sample{return fmt.Errorf("sample mode requires verified exporttool sample semantics and remains unsupported")}
+ if c.Sample{return fmt.Errorf("sample mode not implemented; production work remains")}
  host,err:=os.Hostname();if err!=nil{return err}
  var wg sync.WaitGroup
  stage:=func(name string,n int,fn func(context.Context,Config,Job,string)error){
