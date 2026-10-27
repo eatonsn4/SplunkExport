@@ -46,3 +46,9 @@ func clearDiskWait(db *sql.DB,jobID int64)error {
  _,err:=db.Exec("DELETE FROM disk_waits WHERE job_id=?",jobID)
  return err
 }
+
+func unfinishedJobs(db *sql.DB)(bool,error){
+ var exists int
+ err:=db.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE stage!='done' LIMIT 1)").Scan(&exists)
+ return exists!=0,err
+}
