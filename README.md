@@ -57,16 +57,25 @@ Provide **separate tuning parameters** for maximum concurrent:
 
 Use thread-safe/worker-safe queues and database transactions. Bound outstanding work to avoid unbounded staging-disk growth. Concurrency should be configurable for large migrations as well as smaller environments.
 
-### Staging-disk safety
+### Per-worker job-start disk-space admission checks
 
-- The minimum free staging-space floor defaults to **10 GiB** and is configurable via both INI and CLI.
-- **Export admission check:** at discovery, record every eligible local bucket's source size and determine the **largest discovered bucket size**. Before starting **any** export job, require available staging space of at least **max(3 × largest discovered bucket size × configured export worker count, configured minimum free-space floor)**. Use this same threshold for all exports in the run; update it if discovery later finds a larger eligible bucket. Do not estimate resulting CSV sizes.
-- **Gzip admission check:** before starting each new compression job, require free staging space sufficient for **size of the CSV being compressed × configured compression worker count**; the required free space is the **greater of that value and the configured minimum free-space floor**.
-- These are **start-of-job checks only**. Do **not** interrupt or pause an export/compression job already running because the free-space reading later changes.
-- If the check fails, **do not start another job in that pool**. Periodically recheck available space and resume scheduling automatically as soon as the applicable threshold is met; log why the pool is waiting. Do not busy-wait.
-- Apply the stated stage-specific thresholds when admitting new jobs; concurrent export and gzip pools must not knowingly overcommit the same staging filesystem. An already-started job is never paused midway for a later free-space reading.
-- Remote SCP/SFTP transfer workers may continue under the free-space threshold when a successful delivery will free local staging space under the configured cleanup policy. Local-destination work and remote transfers configured to **retain** the local artifact are **not** exempt.
-- Preserve recoverable state and report errors when the filesystem becomes full despite admission checks. Disk reservations are conservative estimates, not a guarantee of exact expansion.
+During discovery, record the disk size of every eligible local Splunk bucket and determine **L = the largest discovered original Splunk bucket size**. Use that **same L for every new job** in all worker pools, irrespective of which bucket or CSV that individual worker handles. Use the *configured maximum worker count* for the relevant pool, not the current number of busy workers.
+
+Before **each worker starts a new job**, apply the corresponding stage check:
+
+| Pool | Required free space to admit the next job |
+| --- | --- |
+| Export (local staging filesystem) | **max(3 × L × configured export workers, minimum free space)** |
+| Compression (local staging filesystem) | **max(L × configured compression workers, minimum free space)** |
+| Remote SCP/SFTP transfer (remote destination filesystem, when obtainable) | **max(L × configured transfer workers, minimum free space)** |
+
+- The minimum free-space floor defaults to **10 GiB**, configurable in INI or CLI, and applies to each check.
+- The **compression check must not use the actual CSV size**; use original maximum Splunk bucket size **L**. Do not estimate CSV output sizes or gzip output sizes for these admission checks.
+- The transfer-stage check concerns **free space at the remote destination** (not local staging space) and should be performed **when the transport/server makes that information available**. If reliable remote free-space information is unavailable, log this once / clearly and continue transfers without a remote-space admission check; do not pretend a successful check took place. Remote protocols may differ in whether remote free space can be queried.
+- If a stage's free-space check fails, **do not start another job in that pool**. Periodically retry the check and resume automatically once adequate free space is available. Do not busy-wait.
+- Admission checks only control **starting** new work. Do **not** interrupt an already-running export, gzip operation, or transfer when space subsequently decreases.
+- Remote transfer workers may continue while **local staging** disk space is low if successful transfer frees space under the configured cleanup policy; they remain subject to a remote destination space check when obtainable. For local destinations, apply applicable local disk-space safeguards and do not assume remote-space exemptions.
+- Record and report any filesystem-full errors from active jobs, preserving durable recovery state. These checks are conservative heuristics, not a guarantee against disk exhaustion, particularly with multiple simultaneous stages.
 
 ## Validation at migration scale
 
@@ -137,7 +146,7 @@ The first production release must:
 - Run per indexer and emit CSVs in the hostname/index/bucket layout.
 - Optionally gzip before SCP/SFTP delivery.
 - Use distinct configurable export, compression, and transfer concurrency controls.
-- Enforce 3×largest-discovered-bucket-size×export-workers and CSV-size×compression-workers admission checks with a configurable 10 GiB default floor, periodic rechecks, and no mid-job pausing.
+- Enforce per-job-start checks based on the largest discovered original bucket: 3×L×export-workers locally, L×compression-workers locally, and L×transfer-workers at the remote destination when free-space querying is supported; apply the configurable 10 GiB default floor, retry failed admission checks periodically, and never pause running jobs.
 - Validate cheaply, queue continuously, and retry failed work safely.
 - Resume after crash, termination, and SSH disconnection without silently duplicating deliveries.
 - Support both INI configuration and overriding CLI flags, including stage-retention and optional read-only HTTP dashboard settings.
@@ -150,4 +159,4 @@ The first production release must:
 - Define the default Splunk index path resolution and diagnostics when btool fails.
 - Specify safe remote name-conflict and retry behavior without special remote prechecks in fresh mode.
 - Finalize CLI/INI setting names, host-key policy, password handling, and dashboard binding defaults.
-- Document behavior when staged output expands beyond space estimates, a filesystem fills during a running job, or an existing remote file conflicts with the next transfer.
+- Document behavior when staged output expands beyond the space allowance, a filesystem fills during a running job, or an existing remote file conflicts with the next transfer. Identify which SCP/SFTP servers provide a trustworthy remote free-space query.
