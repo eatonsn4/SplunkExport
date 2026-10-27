@@ -18,6 +18,10 @@ import (
 func runSample(ctx context.Context,c Config,jobs []Job)error{
  if len(jobs)==0{return errors.New("sample: no eligible cold/warm buckets")}
  j:=jobs[0]
+ for _,candidate:=range jobs[1:]{if candidate.Size<j.Size{j=candidate}}
+ fits,free,required,err:=canStart(c.Stage,j.Size,1,c.Multiplier,c.minBytes())
+ if err!=nil{return err}
+ if !fits{return fmt.Errorf("sample needs staging space: free=%d required=%d",free,required)}
  sampleDir:=filepath.Join(c.Stage,"samples",j.Index)
  if err:=os.MkdirAll(sampleDir,0750);err!=nil{return err}
  staging,err:=os.CreateTemp(c.Stage,"splunkexport-sample-*.csv")
