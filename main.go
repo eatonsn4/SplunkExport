@@ -1,5 +1,6 @@
 package main
-import(
+
+import (
  "context"
  "fmt"
  "log"
@@ -8,55 +9,149 @@ import(
  "os/signal"
  "path/filepath"
  "strings"
+ "sync"
  "time"
 )
-func main(){
- c,e:=loadConfig(os.Args[1:]);if e!=nil{log.Fatal(e)}
+
+func main() {
+ if err:=run();err!=nil{log.Fatal(err)}
+}
+func run()error {
+ c,err:=loadConfig(os.Args[1:]);if err!=nil{return err}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
- if e:=os.MkdirAll(c.Stage,0750);e!=nil{log.Fatal(e)}
- if e:=os.MkdirAll(filepath.Dir(c.DB),0750);e!=nil{log.Fatal(e)}
- if c.Fresh{if e:=os.Remove(c.DB);e!=nil&&!os.IsNotExist(e){log.Fatal(e)}}
- db,e:=openState(c.DB);if e!=nil{log.Fatal(e)};defer db.Close()
- if e=resetRunning(db);e!=nil{log.Fatal(e)}
- discovered,e:=discover(ctx,c);if e!=nil{log.Fatal(e)}
- for _,j:=range discovered{if e:=addJob(db,j);e!=nil{log.Fatal(e)}}
- if c.Dashboard {go serveDashboard(db,c)}
- if c.Sample{log.Print("sample option requires an exporttool version-specific verification; not implemented");os.Exit(2)}
- host,_:=os.Hostname()
- for {
-  jobs,e:=allJobs(db);if e!=nil{log.Fatal(e)}
-  active:=0;pending:=0
-  for _,j:=range jobs{
-   if ctx.Err()!=nil{return}
-   if j.Stage=="export_done"||j.Stage=="done"{continue}
-   pending++
-   if j.Stage!="export_pending"{continue}
-   if active>=c.ExportWorkers{break}
-   ok,free,required,e:=canStart(c.Stage,j.Size,c.ExportWorkers,c.Multiplier,c.minBytes())
-   if e!=nil{log.Printf("disk check failed: %v",e);continue}
-   if !ok{log.Printf("waiting disk %s free=%d required=%d",j.Bucket,free,required);continue}
-   active++
-   relative:=filepath.Join(host,j.Index,j.Bucket,j.Bucket+".csv")
-   target:=filepath.Join(c.Stage,relative)
-   if e:=os.MkdirAll(filepath.Dir(target),0750);e!=nil{log.Print(e);continue}
-   if e:=transition(db,j.ID,j.Stage,"export_running",j);e!=nil{log.Print(e);continue}
-   log.Printf("export %s",j.Source)
-   args:=[]string{"cmd","exporttool",j.Source,target,"-csv"}
-   var cmd *exec.Cmd
-   if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,target,"-csv")}else{cmd=exec.CommandContext(ctx,c.Splunk,args...)}
-   out,err:=cmd.CombinedOutput()
-   if err!=nil{
-    j.Error=fmt.Sprintf("exporttool: %v: %s",err,strings.TrimSpace(string(out)))
-    log.Print(j.Error);_ =transition(db,j.ID,"export_running","export_pending",j)
-    continue
-   }
-   st,err:=os.Stat(target);if err!=nil||st.Size()==0{j.Error="missing/empty CSV";_ =transition(db,j.ID,"export_running","export_pending",j);continue}
-   j.CSV=target;j.BytesCSV=st.Size()
-   if e:=transition(db,j.ID,"export_running","export_done",j);e!=nil{log.Print(e)}
+ if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
+ if err=os.MkdirAll(filepath.Dir(c.DB),0750);err!=nil{return err}
+ if c.Fresh {
+  for _,suffix:=range []string{"","-wal","-shm"} {
+   if err=os.Remove(c.DB+suffix);err!=nil&&!os.IsNotExist(err){return err}
   }
-  if pending==0{log.Print("initial export phase completed; gzip and remote delivery are not implemented in this branch");return}
-  // Later pipeline stages are intentionally not activated in this initial implementation.
-  log.Print("initial build: exported files remain staged; gzip/delivery pipeline not yet implemented")
-  select{case <-ctx.Done():return;case <-time.After(c.interval()):}
  }
+ db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
+ if err=resetRunning(db);err!=nil{return err}
+ discovered,err:=discover(ctx,c);if err!=nil{return err}
+ for _,j:=range discovered{if err=addJob(db,j);err!=nil{return err}}
+ if c.Dashboard {go serveDashboard(db,c)}
+ if c.Sample{return fmt.Errorf("sample export not yet implemented; use an isolated test bucket instead")}
+ host,err:=os.Hostname();if err!=nil{return err}
+ var wg sync.WaitGroup
+ stage:=func(name string,n int,fn func(context.Context,Config,Job,string)error){
+  for i:=0;i<n;i++{
+   wg.Add(1)
+   go func(){defer wg.Done();workLoop(ctx,c,name,host,fn)}()
+  }
+ }
+ stage("export",c.ExportWorkers,doExport)
+ if c.Gzip{stage("gzip",c.GzipWorkers,doGzip)}
+ stage("transfer",c.TransferWorkers,doTransfer)
+ wg.Wait()
+ return nil
+}
+
+func stageNames(name string)(string,string) {
+ switch name {
+ case "export":return "export_pending","export_running"
+ case "gzip":return "gzip_pending","gzip_running"
+ default:return "transfer_pending","transfer_running"
+ }
+}
+
+func workLoop(ctx context.Context,c Config,stage,host string,process func(context.Context,Config,Job,string)error){
+ db,err:=openState(c.DB);if err!=nil{log.Printf("%s database error: %v",stage,err);return};defer db.Close()
+ pending,running:=stageNames(stage)
+ for {
+  if ctx.Err()!=nil{return}
+  jobs,err:=allJobs(db);if err!=nil{log.Printf("scheduler: %v",err);return}
+  activeMax:=int64(0);completed:=true
+  for _,j:=range jobs{
+   if j.Stage!="done"{completed=false}
+   if j.Stage==running && j.Size>activeMax{activeMax=j.Size}
+  }
+  if completed{return}
+  var selected *Job
+  var free,need uint64
+  // FIFO among fitting jobs is approximated by the existing size-ordered
+  // SQLite query; a future scheduler should add aging to guarantee fairness.
+  for i:=range jobs{
+   j:=jobs[i];if j.Stage!=pending{continue}
+   largest:=j.Size;if activeMax>largest{largest=activeMax}
+   multiplier,workers:=1.0,c.TransferWorkers
+   dir:=c.Stage
+   switch stage{
+   case "export":multiplier=c.Multiplier;workers=c.ExportWorkers
+   case "gzip":workers=c.GzipWorkers
+   }
+   if stage=="transfer"&&c.Protocol!="local"{
+    // Remote quota checks require protocol-specific support.
+    // Do not substitute local free space for remote free space.
+    selected=&jobs[i];break
+   }
+   ok,available,required,e:=canStart(dir,largest,workers,multiplier,c.minBytes())
+   if e!=nil{log.Printf("%s disk check: %v",stage,e);break}
+   if ok{selected=&jobs[i];break}
+   free,need=available,required
+  }
+  if selected==nil{
+   if need>0{log.Printf("%s waiting for space: free=%d needed=%d",stage,free,need)}
+   select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
+  }
+  job:=*selected
+  if err=transition(db,job.ID,pending,running,job);err!=nil{
+   // Another worker has already claimed this job.
+   continue
+  }
+  log.Printf("%s starting bucket=%s",stage,job.Bucket)
+  err=process(ctx,c,job,host)
+  if err!=nil{
+   log.Printf("%s failed bucket=%s: %v",stage,job.Bucket,err)
+   job.Error=err.Error()
+   _=transition(db,job.ID,running,pending,job)
+   select{case <-ctx.Done():return;case <-time.After(c.interval()):}
+  }
+ }
+}
+
+func relativeFile(host string,j Job,gz bool)string{
+ suffix:=".csv";if gz{suffix+=".gz"}
+ return filepath.Join(host,j.Index,j.Bucket,j.Bucket+suffix)
+}
+func doExport(ctx context.Context,c Config,j Job,host string)error{
+ db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ final:=filepath.Join(c.Stage,relativeFile(host,j,false))
+ if e=os.MkdirAll(filepath.Dir(final),0750);e!=nil{return e}
+ tmp:=final+".part"
+ _=os.Remove(tmp)
+ var cmd *exec.Cmd
+ if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,tmp,"-csv")
+ }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,tmp,"-csv")}
+ out,e:=cmd.CombinedOutput()
+ if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
+ st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
+ if e=os.Rename(tmp,final);e!=nil{return e}
+ j.CSV=final;j.BytesCSV=st.Size();j.Error=""
+ next:="transfer_pending";if c.Gzip{next="gzip_pending"}
+ return transition(db,j.ID,"export_running",next,j)
+}
+func doGzip(ctx context.Context,c Config,j Job,host string)error{
+ db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ if j.CSV==""{return fmt.Errorf("missing staged CSV location")}
+ output,n,e:=compressCSV(j.CSV);if e!=nil{return e}
+ if ctx.Err()!=nil{return ctx.Err()}
+ j.Final=output;j.BytesFinal=n;j.Error=""
+ if e=transition(db,j.ID,"gzip_running","transfer_pending",j);e!=nil{return e}
+ if !c.KeepCSV{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
+ return nil
+}
+func doTransfer(ctx context.Context,c Config,j Job,host string)error{
+ db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ source:=j.CSV
+ if c.Gzip{source=j.Final}
+ if source==""{return fmt.Errorf("missing transfer artifact")}
+ if c.Protocol!="local"{return fmt.Errorf("remote transfer not yet implemented")}
+ rel:=relativeFile(host,j,c.Gzip)
+ target:=filepath.Join(c.Destination,rel)
+ if e=copyLocal(ctx,source,target);e!=nil{return e}
+ j.Error=""
+ if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
+ if !c.KeepFinal{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
+ return nil
 }
