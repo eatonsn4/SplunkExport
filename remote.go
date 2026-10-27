@@ -59,7 +59,7 @@ func (r *contextReader)Read(buf []byte)(int,error){
 // This supports password auth without executing shell commands on the remote host.
 func deliverRemote(ctx context.Context,c Config,source,rel string)error{
  if c.Protocol=="sftp"{return sendSFTP(ctx,c,source,rel)}
- if c.Protocol=="scp"{return fmt.Errorf("SCP requires protocol acknowledgment support; unsupported in this build") }
+ if c.Protocol=="scp"{return sendSCP(ctx,c,source,rel)}
  return fmt.Errorf("unsupported remote transport %q",strings.TrimSpace(c.Protocol))
 }
 
