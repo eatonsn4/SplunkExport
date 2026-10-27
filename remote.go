@@ -3,6 +3,8 @@ package main
 import (
  "context"
  "crypto/sha256"
+ "bufio"
+ "bytes"
  "errors"
  "fmt"
  "io"
@@ -93,3 +95,58 @@ func equalDigest(a,b []byte)bool{
  return different==0
 }
 var _=errors.New
+
+func quoteRemote(s string)string {return "'"+strings.ReplaceAll(s,"'","'\\''")+"'"}
+func execRemote(ctx context.Context,client *ssh.Client,command string)error{
+ if err:=ctx.Err();err!=nil{return err}
+ sess,err:=client.NewSession();if err!=nil{return err};defer sess.Close()
+ out,err:=sess.CombinedOutput(command)
+ if err!=nil{return fmt.Errorf("SSH remote command: %w: %s",err,strings.TrimSpace(string(out)))}
+ return nil
+}
+func scpAck(r *bufio.Reader)error{
+ code,err:=r.ReadByte();if err!=nil{return fmt.Errorf("SCP acknowledgment: %w",err)}
+ if code==0{return nil}
+ if code==1||code==2{line,_:=r.ReadString('\n');return fmt.Errorf("SCP server rejected operation: %s",strings.TrimSpace(line))}
+ return fmt.Errorf("invalid SCP response code %d",code)
+}
+// sendSCP speaks the legacy SCP sink protocol with acknowledgment checks.
+// It requires the destination SSH server to support a standard scp binary and
+// POSIX shell commands; Windows is supported as the source OS.
+func sendSCP(ctx context.Context,c Config,source,rel string)error{
+ verify,err:=knownhosts.New(c.KnownHosts);if err!=nil{return err}
+ client,err:=ssh.Dial("tcp",c.RemoteHost+":"+strconv.Itoa(c.RemotePort),&ssh.ClientConfig{
+ User:c.RemoteUser,Auth:[]ssh.AuthMethod{ssh.Password(c.RemotePassword)},
+ HostKeyCallback:verify,Timeout:20*time.Second,
+ });if err!=nil{return err};defer client.Close()
+ remote:=path.Join(c.RemotePath,filepath.ToSlash(rel))
+ if !strings.HasPrefix(remote,"/"){return fmt.Errorf("SCP destination requires an absolute POSIX remote path")}
+ temporary:=remote+".splunkexport-part"
+ if err=execRemote(ctx,client,"mkdir -p -- "+quoteRemote(path.Dir(remote)));err!=nil{return err}
+ if err=execRemote(ctx,client,"test ! -e "+quoteRemote(remote));err!=nil{
+  return fmt.Errorf("SCP remote final path already exists or cannot be checked: %s",remote)
+ }
+ input,err:=os.Open(source);if err!=nil{return err};defer input.Close()
+ stat,err:=input.Stat();if err!=nil{return err}
+ if !stat.Mode().IsRegular(){return fmt.Errorf("SCP source not a regular file")}
+ sess,err:=client.NewSession();if err!=nil{return err};defer sess.Close()
+ stdin,err:=sess.StdinPipe();if err!=nil{return err}
+ stdout,err:=sess.StdoutPipe();if err!=nil{return err}
+ var stderr bytes.Buffer;sess.Stderr=&stderr
+ if err=sess.Start("scp -t -- "+quoteRemote(temporary));err!=nil{return err}
+ ackReader:=bufio.NewReader(stdout)
+ if err=scpAck(ackReader);err!=nil{_ =sess.Close();return err}
+ if _,err=fmt.Fprintf(stdin,"C0600 %d %s\n",stat.Size(),path.Base(temporary));err!=nil{_ =sess.Close();return err}
+ if err=scpAck(ackReader);err!=nil{_ =sess.Close();return err}
+ n,err:=io.Copy(stdin,&contextReader{ctx:ctx,r:input})
+ if err!=nil{_ =sess.Close();return err}
+ if n!=stat.Size(){_ =sess.Close();return fmt.Errorf("short SCP source read %d/%d",n,stat.Size())}
+ if _,err=stdin.Write([]byte{0});err!=nil{_ =sess.Close();return err}
+ if err=scpAck(ackReader);err!=nil{_ =sess.Close();return err}
+ if err=stdin.Close();err!=nil{return err}
+ if err=sess.Wait();err!=nil{return fmt.Errorf("SCP sink failed: %w: %s",err,stderr.String())}
+ // No-overwrite finalization is serialized by the remote filesystem's
+ // hard-link creation; do not use mv or rename that could replace existing data.
+ if err=execRemote(ctx,client,"ln -- "+quoteRemote(temporary)+" "+quoteRemote(remote));err!=nil{return err}
+ return execRemote(ctx,client,"rm -- "+quoteRemote(temporary))
+}
