@@ -134,7 +134,17 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  out,e:=cmd.CombinedOutput()
  if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
  st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
- if e=os.Rename(tmp,final);e!=nil{return e}
+ if _,statErr:=os.Stat(final);statErr==nil{
+  // The process may have crashed after publishing the CSV but before
+  // committing its SQLite transition. Never silently overwrite it.
+  same,compareErr:=sameFileSHA256(tmp,final)
+  if compareErr!=nil{return compareErr}
+  if !same{return fmt.Errorf("existing CSV conflicts with export: %s",final)}
+  if e=os.Remove(tmp);e!=nil{return e}
+ }else{
+  if !os.IsNotExist(statErr){return statErr}
+  if e=os.Rename(tmp,final);e!=nil{return e}
+ }
  j.CSV=final;j.BytesCSV=st.Size();j.Error=""
  next:="transfer_pending";if c.Gzip{next="gzip_pending"}
  return transition(db,j.ID,"export_running",next,j)
