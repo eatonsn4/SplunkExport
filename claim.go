@@ -48,7 +48,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  var cursor int64
  for {
   rows,qerr:=conn.QueryContext(ctx,`SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error
-   FROM jobs WHERE stage=? AND id>? ORDER BY id LIMIT 256`,pending,cursor)
+   FROM jobs WHERE stage=? AND id>? AND NOT EXISTS (SELECT 1 FROM retry_schedule r WHERE r.job_id=jobs.id AND r.next_attempt_unix>?) ORDER BY id LIMIT 256`,pending,cursor,time.Now().Unix())
   if qerr!=nil{return Job{},false,qerr}
   batch:=make([]Job,0,256)
   for rows.Next(){
@@ -85,6 +85,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   count,e:=result.RowsAffected();if e!=nil{return Job{},false,e}
   if count!=1{return Job{},false,fmt.Errorf("job claim changed concurrently: %d",chosen.ID)}
   if _,e=conn.ExecContext(ctx,"DELETE FROM disk_waits WHERE job_id=?",chosen.ID);e!=nil{return Job{},false,e}
+  if _,e=conn.ExecContext(ctx,"DELETE FROM retry_schedule WHERE job_id=?",chosen.ID);e!=nil{return Job{},false,e}
  }
  if _,err=conn.ExecContext(ctx,"COMMIT");err!=nil{return Job{},false,err}
  committed=true
