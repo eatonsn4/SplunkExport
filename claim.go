@@ -29,16 +29,6 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  var activeMax int64
  var activeCount int
  if err=conn.QueryRowContext(ctx,"SELECT COALESCE(MAX(source_size),0), COUNT(*) FROM jobs WHERE stage=?",running).Scan(&activeMax,&activeCount);err!=nil{return Job{},false,err}
- rows,err:=conn.QueryContext(ctx,"SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error FROM jobs WHERE stage=? ORDER BY id",pending)
- if err!=nil{return Job{},false,err}
- jobs:=[]Job{}
- for rows.Next(){
-  var j Job
-  if err=rows.Scan(&j.ID,&j.Index,&j.Bucket,&j.Source,&j.Size,&j.Stage,&j.CSV,&j.Final,&j.BytesCSV,&j.BytesFinal,&j.Attempts,&j.Error);err!=nil{rows.Close();return Job{},false,err}
-  jobs=append(jobs,j)
- }
- if err=rows.Err();err!=nil{rows.Close();return Job{},false,err}
- rows.Close()
  workers,multiplier,folder:=c.TransferWorkers,1.0,c.Destination
  if stage=="export"{workers=c.ExportWorkers;multiplier=c.Multiplier;folder=c.Stage}
  if stage=="gzip"{workers=c.GzipWorkers;folder=c.Stage}
@@ -47,26 +37,47 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   committed=true
   return Job{},false,nil
  }
+ localFree:=uint64(0)
+ if stage!="transfer"||c.Protocol=="local"{
+  localFree,err=diskFree(folder)
+  if err!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,err)}
+ }
+ // Keyset paging bounds allocations even with millions of pending buckets.
+ // SQL rows are fully closed before any write to avoid SQLite cursor locks.
  var chosen Job
- for _,j:=range jobs {
-  largest:=largestWithCandidate([]int64{activeMax},j.Size)
-  required:=requiredSpace(largest,workers,multiplier,c.minBytes())
-  free:=uint64(0)
-  admissionKnown:=true
-  if stage=="transfer"&&c.Protocol!="local"{
-   if c.Protocol=="sftp"{free=remoteFree;admissionKnown=remoteKnown}else{admissionKnown=false}
-  }else{
-   free,err=diskFree(folder)
-   if err!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,err)}
+ var cursor int64
+ for {
+  rows,qerr:=conn.QueryContext(ctx,`SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error
+   FROM jobs WHERE stage=? AND id>? ORDER BY id LIMIT 256`,pending,cursor)
+  if qerr!=nil{return Job{},false,qerr}
+  batch:=make([]Job,0,256)
+  for rows.Next(){
+   var j Job
+   if qerr=rows.Scan(&j.ID,&j.Index,&j.Bucket,&j.Source,&j.Size,&j.Stage,&j.CSV,&j.Final,&j.BytesCSV,&j.BytesFinal,&j.Attempts,&j.Error);qerr!=nil{break}
+   batch=append(batch,j)
   }
-  if !admissionKnown||free>=required{chosen=j;break}
-  if _,err=conn.ExecContext(ctx,`INSERT INTO disk_waits(job_id,stage,free_bytes,required_bytes,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+  if qerr==nil{qerr=rows.Err()}
+  rows.Close()
+  if qerr!=nil{return Job{},false,qerr}
+  if len(batch)==0{break}
+  cursor=batch[len(batch)-1].ID
+  for _,j:=range batch {
+   required:=requiredSpace(largestWithCandidate([]int64{activeMax},j.Size),workers,multiplier,c.minBytes())
+   free,known:=localFree,true
+   if stage=="transfer"&&c.Protocol!="local"{
+    free,known=remoteFree,remoteKnown
+    if c.Protocol!="sftp"{known=false}
+   }
+   if !known||free>=required{chosen=j;break}
+   if _,err=conn.ExecContext(ctx,`INSERT INTO disk_waits(job_id,stage,free_bytes,required_bytes,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
    ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,free_bytes=excluded.free_bytes,required_bytes=excluded.required_bytes,updated_at=CURRENT_TIMESTAMP`,
    j.ID,stage,int64(free),int64(required));err!=nil{return Job{},false,err}
-  if time.Since(lastLog[j.ID])>=5*time.Minute {
-   log.Printf("waiting for disk bucket=%s stage=%s free=%d required=%d",j.Bucket,stage,free,required)
-   lastLog[j.ID]=time.Now()
+   if time.Since(lastLog[j.ID])>=5*time.Minute{
+    log.Printf("waiting for disk bucket=%s stage=%s free=%d required=%d",j.Bucket,stage,free,required)
+    lastLog[j.ID]=time.Now()
+   }
   }
+  if chosen.ID!=0||len(batch)<256{break}
  }
  if chosen.ID!=0{
   result,e:=conn.ExecContext(ctx,"UPDATE jobs SET stage=? WHERE id=? AND stage=?",running,chosen.ID,pending)
