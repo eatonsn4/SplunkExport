@@ -51,3 +51,11 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 
 - Extracted a testable HTTP handler and added a regression test that confirms per-bucket disk-wait/free/required information appears on a GET response, the local delivery panel is present, security headers are emitted, and POST requests are rejected.
 - Tests use a temporary SQLite database and do not require running Splunk or an SSH server.
+
+## SQLite and exporttool assumptions
+
+- SQLite stores **metadata only**: source bucket path/name, index, original bucket size, CSV/gzip paths and byte counts, stage, retries/errors, and disk-wait status. CSV payloads are never inserted into SQLite.
+- Workers now use an indexed EXISTS query to check completion instead of reading all jobs on every poll. Stage admission scans pending jobs in bounded 256-row keyset pages rather than materializing the entire queue. SQLite remains local to each indexer.
+- A regression test checks that the scheduler finds a fitting candidate after more than 256 oversized queued buckets. Large capacity values are clamped when stored in signed SQLite integer status fields.
+- For the time being, treat Splunk exporttool invocation and its CSV output as an **explicit unverified assumption**. This is not evidence that the command syntax works on actual Splunk releases.
+- Outstanding scalability task: dashboard aggregation still loads all jobs into memory; convert to SQL aggregate queries before production deployments with very large bucket counts.
