@@ -62,10 +62,8 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
  lastDiskLog:=map[int64]time.Time{}
  for {
   if ctx.Err()!=nil{return}
-  jobs,err:=allJobs(db);if err!=nil{log.Printf("scheduler: %v",err);return}
-  completed:=true
-  for _,j:=range jobs{if j.Stage!="done"{completed=false;break}}
-  if completed{return}
+  unfinished,checkErr:=unfinishedJobs(db);if checkErr!=nil{log.Printf("scheduler: %v",checkErr);return}
+  if !unfinished{return}
   job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
   if e!=nil{log.Printf("admission failed stage=%s: %v",stage,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
   if !claimed{
