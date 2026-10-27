@@ -27,3 +27,10 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 
 - Added a Unix mock-exporttool end-to-end test covering export, simulated gzip interruption/restart, gzip verification, local delivery and post-stage cleanup. It does not exercise a real Splunk installation or remote SSH destination.
 - CI checks on both Linux and Windows remain the build gate. The latest integration-test commit must pass before it can be called validated.
+
+## Scheduler hardening in this revision
+
+- Added tests for FIFO skip-to-smaller admission, oversized-job preservation, and 24 competing SQLite claims with exactly one winner.
+- Persisted stage-specific per-job insufficient-disk details in a separate SQLite disk_waits table. Every deferred job is logged with free/required bytes, with worker-local five-minute reminder suppression. The waiting record is cleared after a successful claim.
+- Disk wait information is not yet shown in the dashboard; the scheduler still needs stronger transactionally serialized admission checks under concurrent workers and shared filesystems.
+- These changes require the newest Linux/Windows CI run to pass before being regarded as verified.
