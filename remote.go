@@ -2,6 +2,8 @@ package main
 
 import (
  "context"
+ "crypto/sha256"
+ "errors"
  "fmt"
  "io"
  "os"
@@ -28,7 +30,7 @@ func sendSFTP(ctx context.Context,c Config,source,rel string)error{
  s,err:=sftp.NewClient(client);if err!=nil{return err};defer s.Close()
  dst:=path.Join(c.RemotePath,filepath.ToSlash(rel))
  if err=s.MkdirAll(path.Dir(dst));err!=nil{return err}
- if _,err=s.Stat(dst);err==nil{return fmt.Errorf("remote output already exists: %s",dst)}
+ if _,err=s.Stat(dst);err==nil{return verifyExistingRemote(s,source,dst)}else if !os.IsNotExist(err){return err}
  tmp:=dst+".splunkexport-part"
  input,err:=os.Open(source);if err!=nil{return err};defer input.Close()
  stat,err:=input.Stat();if err!=nil{return err}
@@ -40,7 +42,7 @@ func sendSFTP(ctx context.Context,c Config,source,rel string)error{
  if written!=stat.Size(){return fmt.Errorf("short remote upload: wrote %d expected %d",written,stat.Size())}
  uploaded,err:=s.Stat(tmp);if err!=nil{return err}
  if uploaded.Size()!=stat.Size(){return fmt.Errorf("remote size mismatch %d != %d",uploaded.Size(),stat.Size())}
- if _,err=s.Stat(dst);err==nil{return fmt.Errorf("remote destination exists: %s",dst)}
+ if _,err=s.Stat(dst);err==nil{return verifyExistingRemote(s,source,dst)}else if !os.IsNotExist(err){return err}
  if err=s.Rename(tmp,dst);err!=nil{return err}
  return nil
 }
@@ -58,3 +60,23 @@ func deliverRemote(ctx context.Context,c Config,source,rel string)error{
  if c.Protocol=="scp"{return fmt.Errorf("legacy SCP protocol has not been implemented; choose protocol=sftp")}
  return fmt.Errorf("unsupported remote transport %q",strings.TrimSpace(c.Protocol))
 }
+
+func verifyExistingRemote(s *sftp.Client,local,remote string)error{
+ src,err:=os.Open(local);if err!=nil{return err};defer src.Close()
+ remoteFile,err:=s.Open(remote);if err!=nil{return err};defer remoteFile.Close()
+ localHash:=sha256.New()
+ remoteHash:=sha256.New()
+ localN,err:=io.Copy(localHash,src);if err!=nil{return err}
+ remoteN,err:=io.Copy(remoteHash,remoteFile);if err!=nil{return err}
+ if localN!=remoteN||!equalDigest(localHash.Sum(nil),remoteHash.Sum(nil)){
+  return fmt.Errorf("remote destination conflict, content differs: %s",remote)
+ }
+ return nil
+}
+func equalDigest(a,b []byte)bool{
+ if len(a)!=len(b){return false}
+ var different byte
+ for i:=range a{different|=a[i]^b[i]}
+ return different==0
+}
+var _=errors.New
