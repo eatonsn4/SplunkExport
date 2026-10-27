@@ -92,6 +92,6 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
 }
 
 func clampSQLiteUint(n uint64)int64{
- if n>math.MaxInt64{return math.MaxInt64}
+ if n>uint64(^uint64(0)>>1){return int64(^uint64(0)>>1)}
  return int64(n)
 }
