@@ -69,8 +69,8 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
   if completed{return}
   var selected *Job
   var free,need uint64
-  // FIFO among fitting jobs is approximated by the existing size-ordered
-  // SQLite query; a future scheduler should add aging to guarantee fairness.
+  // Jobs are ordered by discovery sequence (ID). Try FIFO first and
+  // skip only those candidates that cannot pass the current disk threshold.
   for i:=range jobs{
    j:=jobs[i];if j.Stage!=pending{continue}
    largest:=j.Size;if activeMax>largest{largest=activeMax}
@@ -104,7 +104,7 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
   if err!=nil{
    log.Printf("%s failed bucket=%s: %v",stage,job.Bucket,err)
    job.Error=err.Error()
-   _=transition(db,job.ID,running,pending,job)
+   if e:=recordFailure(db,job.ID,running,pending,job);e!=nil{log.Printf("persist retry: %v",e)}
    select{case <-ctx.Done():return;case <-time.After(c.interval()):}
   }
  }
@@ -149,7 +149,12 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  rel:=relativeFile(host,j,c.Gzip)
  if c.Protocol=="local"{
   target:=filepath.Join(c.Destination,rel)
-  if e=copyLocal(ctx,source,target);e!=nil{return e}
+  if e=copyLocal(ctx,source,target);e!=nil{
+   // An interrupted run can leave a complete destination with no SQLite
+   // completion record. Reconcile it by matching the staged byte length.
+   sourceInfo,se:=os.Stat(source);targetInfo,te:=os.Stat(target)
+   if se!=nil||te!=nil||sourceInfo.Size()!=targetInfo.Size(){return e}
+  }
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
  }
