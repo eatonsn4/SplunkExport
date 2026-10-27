@@ -62,59 +62,14 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
  for {
   if ctx.Err()!=nil{return}
   jobs,err:=allJobs(db);if err!=nil{log.Printf("scheduler: %v",err);return}
-  activeMax:=int64(0);completed:=true
-  for _,j:=range jobs{
-   if j.Stage!="done"{completed=false}
-   if j.Stage==running && j.Size>activeMax{activeMax=j.Size}
-  }
+  completed:=true
+  for _,j:=range jobs{if j.Stage!="done"{completed=false;break}}
   if completed{return}
-  var selected *Job
-  var free,need uint64
-  // Jobs are ordered by discovery sequence (ID). Try FIFO first and
-  // skip only those candidates that cannot pass the current disk threshold.
-  for i:=range jobs{
-   j:=jobs[i];if j.Stage!=pending{continue}
-   largest:=largestWithCandidate([]int64{activeMax},j.Size)
-   multiplier,workers:=1.0,c.TransferWorkers
-   dir:=c.Stage
-   switch stage{
-   case "export":multiplier=c.Multiplier;workers=c.ExportWorkers
-   case "gzip":workers=c.GzipWorkers
-   }
-   if stage=="transfer"&&c.Protocol!="local"{
-    if c.Protocol=="sftp" {
-     available,probeErr:=remoteFreeSpace(c)
-     if probeErr==nil{
-      required:=requiredSpace(largest,workers,1,c.minBytes())
-      if available<required{free,need=available,required;continue}
-     }else{
-      // Some SFTP servers do not implement the statvfs extension.
-      log.Printf("remote free space unavailable (proceeding): %v",probeErr)
-     }
-    }
-    selected=&jobs[i];break
-   }
-   ok,available,required,e:=canStart(dir,largest,workers,multiplier,c.minBytes())
-   if e!=nil{log.Printf("%s disk check: %v",stage,e);break}
-   if ok{selected=&jobs[i];break}
-   free,need=available,required
-   if e:=markDiskWait(db,j.ID,stage,available,required);e!=nil{log.Printf("persist disk wait %s: %v",j.Bucket,e)}
-   if time.Since(lastDiskLog[j.ID])>=5*time.Minute{
-    log.Printf("deferred disk stage=%s bucket=%s free=%d required=%d",stage,j.Bucket,available,required)
-    lastDiskLog[j.ID]=time.Now()
-   }
-  }
-  if selected==nil{
-   if need>0{log.Printf("%s waiting for space: free=%d needed=%d",stage,free,need)}
+  job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
+  if e!=nil{log.Printf("admission failed stage=%s: %v",stage,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
+  if !claimed{
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
-  job:=*selected
-  if e:=clearDiskWait(db,job.ID);e!=nil{log.Printf("clear disk wait %s: %v",job.Bucket,e)}
-  if err=transition(db,job.ID,pending,running,job);err!=nil{
-   // Another worker has already claimed this job.
-   continue
-  }
-  if e:=clearDiskWait(db,job.ID);e!=nil{log.Printf("clear disk wait %s: %v",job.Bucket,e)}
   log.Printf("%s starting bucket=%s",stage,job.Bucket)
   err=process(ctx,c,job,host)
   if err!=nil{
