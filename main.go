@@ -31,7 +31,7 @@ func run()error {
  discovered,err:=discover(ctx,c);if err!=nil{return err}
  for _,j:=range discovered{if err=addJob(db,j);err!=nil{return err}}
  if c.Dashboard {go serveDashboard(db,c)}
- if c.Sample{return fmt.Errorf("sample export not yet implemented; use an isolated test bucket instead")}
+ if c.Sample{return fmt.Errorf("sample mode requires verified exporttool sample semantics and remains unsupported")}
  host,err:=os.Hostname();if err!=nil{return err}
  var wg sync.WaitGroup
  stage:=func(name string,n int,fn func(context.Context,Config,Job,string)error){
@@ -135,6 +135,7 @@ func doGzip(ctx context.Context,c Config,j Job,host string)error{
  db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
  if j.CSV==""{return fmt.Errorf("missing staged CSV location")}
  output,n,e:=compressCSV(j.CSV);if e!=nil{return e}
+ if e=verifyGzip(output);e!=nil{return fmt.Errorf("gzip validation: %w",e)}
  if ctx.Err()!=nil{return ctx.Err()}
  j.Final=output;j.BytesFinal=n;j.Error=""
  if e=transition(db,j.ID,"gzip_running","transfer_pending",j);e!=nil{return e}
@@ -152,8 +153,8 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   if e=copyLocal(ctx,source,target);e!=nil{
    // An interrupted run can leave a complete destination with no SQLite
    // completion record. Reconcile it by matching the staged byte length.
-   sourceInfo,se:=os.Stat(source);targetInfo,te:=os.Stat(target)
-   if se!=nil||te!=nil||sourceInfo.Size()!=targetInfo.Size(){return e}
+   same,checkErr:=sameFileSHA256(source,target)
+   if checkErr!=nil||!same{return e}
   }
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
