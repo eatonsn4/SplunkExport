@@ -43,7 +43,7 @@ Use the indexer's operating-system hostname as the top-level directory. The nami
 
 A persistent bounded pipeline should support these stages:
 
-1. Discover and record eligible local buckets.
+1. Discover and record eligible local buckets and their source sizes; retain the largest discovered bucket size for export disk-space admission checks.
 2. Export each bucket to a staging CSV (without blocking independent completed-file transfers).
 3. Perform fast validation; reject incomplete or unusable artifacts.
 4. Optionally gzip the validated CSV as a separate worker stage; by default, delete the original CSV **only after** successful gzip creation and validation.
@@ -60,11 +60,11 @@ Use thread-safe/worker-safe queues and database transactions. Bound outstanding 
 ### Staging-disk safety
 
 - The minimum free staging-space floor defaults to **10 GiB** and is configurable via both INI and CLI.
-- **Export admission check:** before starting each new export, require free staging space sufficient for **3 × size of the Splunk bucket being exported × configured export worker count**; the required free space is the **greater of that value and the configured minimum free-space floor**.
+- **Export admission check:** at discovery, record every eligible local bucket's source size and determine the **largest discovered bucket size**. Before starting **any** export job, require available staging space of at least **max(3 × largest discovered bucket size × configured export worker count, configured minimum free-space floor)**. Use this same threshold for all exports in the run; update it if discovery later finds a larger eligible bucket. Do not estimate resulting CSV sizes.
 - **Gzip admission check:** before starting each new compression job, require free staging space sufficient for **size of the CSV being compressed × configured compression worker count**; the required free space is the **greater of that value and the configured minimum free-space floor**.
 - These are **start-of-job checks only**. Do **not** interrupt or pause an export/compression job already running because the free-space reading later changes.
 - If the check fails, **do not start another job in that pool**. Periodically recheck available space and resume scheduling automatically as soon as the applicable threshold is met; log why the pool is waiting. Do not busy-wait.
-- Account for jobs already in flight when scheduling workers so independent pools do not overcommit staging capacity; implement the formulas above as the stated minimum admission rules.
+- Apply the stated stage-specific thresholds when admitting new jobs; concurrent export and gzip pools must not knowingly overcommit the same staging filesystem. An already-started job is never paused midway for a later free-space reading.
 - Remote SCP/SFTP transfer workers may continue under the free-space threshold when a successful delivery will free local staging space under the configured cleanup policy. Local-destination work and remote transfers configured to **retain** the local artifact are **not** exempt.
 - Preserve recoverable state and report errors when the filesystem becomes full despite admission checks. Disk reservations are conservative estimates, not a guarantee of exact expansion.
 
@@ -113,14 +113,16 @@ Provide CLI and equivalent INI options to **keep local CSV artifacts after compr
 ## Optional read-only HTTP progress dashboard
 
 - **Disabled by default**. Enable through CLI or INI. Default configurable listening **port: 5050**. Bind to **localhost by default**; expose beyond localhost only by an explicit operator setting.
-- Serve a small, attractively styled, **read-only** HTML dashboard backed by **SQLite**. No user input, forms, file uploads, POST/PUT/DELETE endpoints, control actions, or secrets; dashboard requests must not mutate job state.
-- Display three progress bars, updated **when each file completes the relevant stage** (no streaming, per-byte updates required):
-  - **Export:** bytes of completed exports compared with the estimated total bytes to export. Clearly label any estimate and its basis.
-  - **Compression:** count of files successfully compressed compared with the total files requiring compression. Show N/A if gzip is disabled.
-  - **Remote transfer:** bytes of successfully delivered files compared with total bytes queued/planned for remote transfer. Show N/A for local-only delivery.
-- For **each stage** show the count of **active jobs/workers** and **pending queued files**, plus completed and failed counts. Show overall status and free staging space where available.
-- Persist stage-completion metrics in SQLite so a refresh/restart maintains the completed progress. Refresh the display periodically using safe read-only requests.
-- Use appropriate HTTP response security headers, avoid third-party scripts/assets, HTML-escape any names/paths, and keep the dashboard separate from credentials and control operations.
+- Serve a small, attractively styled **read-only** HTML dashboard backed by **SQLite**. No user input, forms, file uploads, POST/PUT/DELETE endpoints, control actions, or secrets; dashboard requests must not mutate job state.
+- Keep metrics **simple and event-driven**. Update recorded totals when a file completes its stage, not continuously while its worker is running.
+- Show three stage progress indicators:
+  - **Export:** completed source-bucket bytes divided by total eligible source-bucket bytes recorded at discovery. Also show actual CSV bytes exported as a separate cumulative number. The progress percentage uses **source bucket sizes**, not estimated CSV output sizes.
+  - **Compression:** number of successfully compressed files divided by the number of discovered eligible files requiring compression. Show N/A if gzip is disabled.
+  - **Remote transfer:** show total **actual bytes delivered** and completed files. For a progress-bar percentage, use completed files divided by the number of discovered eligible files to deliver, **not an estimated output-byte total**; label the bar accordingly. Show N/A if destination is local-only.
+- For each stage show **active** and **pending** job counts, with completed and failed counts; display overall status and staging free space. Counts and source-byte totals may change if discovery identifies additional eligible buckets.
+- **Do not** include throughput metrics, throughput history, rate calculations, projected CSV output sizes, or ETAs. No metrics time-series snapshots are required.
+- Persist stage completion and counts in SQLite so a refresh/restart retains progress. Refresh the display periodically using safe read-only requests.
+- Use appropriate HTTP response security headers, avoid third-party scripts/assets, HTML-escape names/paths, and keep the dashboard separate from credentials and control operations.
 
 ## Sample mode
 
@@ -135,7 +137,7 @@ The first production release must:
 - Run per indexer and emit CSVs in the hostname/index/bucket layout.
 - Optionally gzip before SCP/SFTP delivery.
 - Use distinct configurable export, compression, and transfer concurrency controls.
-- Enforce 3×bucket-size×export-workers and CSV-size×compression-workers admission checks with a configurable 10 GiB default floor, periodic rechecks, and no mid-job pausing.
+- Enforce 3×largest-discovered-bucket-size×export-workers and CSV-size×compression-workers admission checks with a configurable 10 GiB default floor, periodic rechecks, and no mid-job pausing.
 - Validate cheaply, queue continuously, and retry failed work safely.
 - Resume after crash, termination, and SSH disconnection without silently duplicating deliveries.
 - Support both INI configuration and overriding CLI flags, including stage-retention and optional read-only HTTP dashboard settings.
