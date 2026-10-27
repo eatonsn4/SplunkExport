@@ -30,7 +30,7 @@ func run()error {
  db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
  if err=resetRunning(db);err!=nil{return err}
  discovered,err:=discover(ctx,c);if err!=nil{return err}
- for _,j:=range discovered{if err=addJob(db,j);err!=nil{return err}}
+ if _,err=ingestDiscovery(db,discovered);err!=nil{return err}
  if c.DiscoverySeconds>0{go periodicDiscovery(ctx,c)}
  if c.Dashboard {go serveDashboard(db,c)}
  if c.Sample{return fmt.Errorf("sample mode not implemented; production work remains")}
