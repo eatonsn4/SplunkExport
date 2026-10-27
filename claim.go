@@ -19,7 +19,8 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  committed:=false
  defer func(){if !committed{_,_=conn.ExecContext(context.Background(),"ROLLBACK")}}()
  var activeMax int64
- if err=conn.QueryRowContext(ctx,"SELECT COALESCE(MAX(source_size),0) FROM jobs WHERE stage=?",running).Scan(&activeMax);err!=nil{return Job{},false,err}
+ var activeCount int
+ if err=conn.QueryRowContext(ctx,"SELECT COALESCE(MAX(source_size),0), COUNT(*) FROM jobs WHERE stage=?",running).Scan(&activeMax,&activeCount);err!=nil{return Job{},false,err}
  rows,err:=conn.QueryContext(ctx,"SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error FROM jobs WHERE stage=? ORDER BY id",pending)
  if err!=nil{return Job{},false,err}
  jobs:=[]Job{}
@@ -33,6 +34,11 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  workers,multiplier,folder:=c.TransferWorkers,1.0,c.Destination
  if stage=="export"{workers=c.ExportWorkers;multiplier=c.Multiplier;folder=c.Stage}
  if stage=="gzip"{workers=c.GzipWorkers;folder=c.Stage}
+ if activeCount>=workers {
+  if _,err=conn.ExecContext(ctx,"COMMIT");err!=nil{return Job{},false,err}
+  committed=true
+  return Job{},false,nil
+ }
  var chosen Job
  for _,j:=range jobs {
   largest:=largestWithCandidate([]int64{activeMax},j.Size)
