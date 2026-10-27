@@ -21,7 +21,7 @@ An example of the intended direct bucket export technique (actual command syntax
   /mnt/external_storage/export_bucket1.csv -csv
 ```
 
-Discover configured local index storage roots automatically by default, including applicable index-specific paths; **fail with a clear nonzero exit and diagnostic error if automatic discovery fails**. CLI or INI configuration may explicitly override discovery by supplying paths or selected indexes. Never silently switch to a guessed path after discovery failure.
+Discover local index storage roots automatically by default. **First try `splunk btool indexes list --debug`** to resolve configured index locations, including custom volumes. If btool fails, **fall back to the default Splunk index storage path** (`$SPLUNK_DB` if resolvable, otherwise the default path under the selected Splunk installation) and inspect it for usable local buckets. If both discovery methods fail, exit nonzero with a clear diagnostic. CLI or INI configuration may override discovery with explicitly selected indexes and/or paths. Report the chosen discovery method and any fallback warning.
 
 Discovery and filtering must avoid duplicate processing when bucket directories are encountered through multiple paths or volumes. An indexer must not attempt to export replicas hosted elsewhere; only its own locally accessible eligible buckets are in scope.
 
@@ -46,9 +46,9 @@ A persistent bounded pipeline should support these stages:
 1. Discover and record eligible local buckets.
 2. Export each bucket to a staging CSV (without blocking independent completed-file transfers).
 3. Perform fast validation; reject incomplete or unusable artifacts.
-4. Optionally gzip the validated CSV as a separate worker stage.
+4. Optionally gzip the validated CSV as a separate worker stage; by default, delete the original CSV **only after** successful gzip creation and validation.
 5. Enqueue finished CSV or CSV.gz files for remote delivery.
-6. Transfer, verify successful remote finalization, update durable state, and release staging space per retention policy.
+6. Transfer and verify remote finalization, persist successful completion, and by default delete the locally transferred artifact.
 
 Provide **separate tuning parameters** for maximum concurrent:
 - `exporttool` workers;
@@ -59,12 +59,14 @@ Use thread-safe/worker-safe queues and database transactions. Bound outstanding 
 
 ### Staging-disk safety
 
-- Default minimum remaining free staging space: **10 GiB**, configurable via INI or CLI.
-- Before any worker begins an operation that significantly consumes staging disk (especially export or compression), check available free space. Do not start when the predicted work would violate the configured floor.
-- Account for the **size of the source data being handled multiplied by the relevant pool's configured worker count** when deciding whether that pool may start disk-consuming work; account for concurrent pools and already reserved/in-progress work to prevent overcommit. The precise conservative sizing formula and treatment of compression's temporary input/output copies must be finalized and documented.
-- Pause creation/compression of new staged data when the space check fails; resume automatically once space is available. Do not abandon state or spin aggressively while paused.
-- **Only remote-transfer workers may continue while below the staging-space safety threshold**, and only if the destination is genuinely remote and successful transfer/finalization **frees local staging space**. Transfers to local filesystems are not exempt.
-- If space is already exhausted, report the condition clearly and preserve recoverable state; avoid partial artifact misidentification after restart.
+- The minimum free staging-space floor defaults to **10 GiB** and is configurable via both INI and CLI.
+- **Export admission check:** before starting each new export, require free staging space sufficient for **3 × size of the Splunk bucket being exported × configured export worker count**; the required free space is the **greater of that value and the configured minimum free-space floor**.
+- **Gzip admission check:** before starting each new compression job, require free staging space sufficient for **size of the CSV being compressed × configured compression worker count**; the required free space is the **greater of that value and the configured minimum free-space floor**.
+- These are **start-of-job checks only**. Do **not** interrupt or pause an export/compression job already running because the free-space reading later changes.
+- If the check fails, **do not start another job in that pool**. Periodically recheck available space and resume scheduling automatically as soon as the applicable threshold is met; log why the pool is waiting. Do not busy-wait.
+- Account for jobs already in flight when scheduling workers so independent pools do not overcommit staging capacity; implement the formulas above as the stated minimum admission rules.
+- Remote SCP/SFTP transfer workers may continue under the free-space threshold when a successful delivery will free local staging space under the configured cleanup policy. Local-destination work and remote transfers configured to **retain** the local artifact are **not** exempt.
+- Preserve recoverable state and report errors when the filesystem becomes full despite admission checks. Disk reservations are conservative estimates, not a guarantee of exact expansion.
 
 ## Validation at migration scale
 
@@ -77,9 +79,9 @@ Supported destinations for the first release:
 - Local directory output.
 - Remote **SCP** and **SFTP** servers.
 
-Do not assume FTP or SMB support in the first release. Transfer only finalized uncompressed CSV or finalized gzip output. Queue remote transfer concurrently with subsequent exports. Use safe temporary remote names plus atomic finalization where the protocol/server permits it; persist per-artifact delivery progress in SQLite, detect interrupted/failed transfers, and retry with bounded backoff. Guard against duplicate deliveries across restarts, particularly when a transfer succeeds remotely but the local process exits before the success record is committed. Remote reconciliation, overwrite behavior, and collision handling must be documented before implementation; transport success alone is not an absolute exactly-once guarantee on all servers.
+**One destination per execution** (local, SCP, or SFTP). Do not assume FTP or SMB support in the first release. Transfer only finalized uncompressed CSV or finalized gzip output. Queue remote transfer concurrently with subsequent exports. Use safe temporary remote names plus atomic finalization where the protocol/server permits it; persist per-artifact delivery progress in SQLite, detect interrupted/failed transfers, and retry with bounded backoff. Guard against duplicate deliveries across restarts, particularly when a transfer succeeds remotely but the local process exits before the success record is committed. Remote reconciliation, overwrite behavior, and collision handling on **resume** must be documented before implementation; transport success alone is not an absolute exactly-once guarantee on all servers. **Fresh does not perform a special preflight scan to detect already-delivered remote files**; it behaves as if no prior tracking state existed.
 
-Remote credentials and sensitive fields should be usable through configuration and CLI overrides without logging secrets. SSH-key-based authentication is preferred where available; supported credential sources and host-key verification behavior are open design questions.
+Support **SSH password authentication** for SCP/SFTP. Credentials may be specified through INI settings or overriding CLI flags (with warnings about command-line password exposure); never log passwords or include them in HTTP dashboard output. Verify SSH server host keys by default. Other authentication methods are optional unless separately specified.
 
 ## Configuration and execution
 
@@ -87,7 +89,7 @@ All configurable options must be available in **both**:
 1. A simple INI-style configuration file.
 2. CLI flags which override the corresponding INI values.
 
-Specify effective defaults, examples, and precedence. The initial CLI/INI option surface should cover discovery overrides/index selection, Splunk executable and paths, staging/output roots, destination type and host/port/path, remote authentication, optional gzip, three worker-pool sizes, free-space minimum, logging verbosity, sample mode, fresh/resume mode, and transfer retry controls.
+Specify effective defaults, examples, and precedence. The initial CLI/INI option surface should cover discovery overrides/index selection, Splunk executable and paths, staging/output roots, one destination type and host/port/path, password authentication, optional gzip, three worker-pool sizes, free-space minimum, per-stage local-artifact retention, HTTP dashboard enable/port/bind address, logging verbosity, sample mode, fresh/resume mode, and transfer retry controls.
 
 The utility should be CLI-first and suitable for **one-time project runs**. It must be able to continue after the initiating SSH session disconnects (e.g., via a documented `nohup`/systemd-run/systemd or equivalent detached execution mechanism). Produce verbose, actionable logs, including progress, errors, transfer retries, space pauses, and restart recovery; do not log credentials.
 
@@ -95,12 +97,34 @@ The utility should be CLI-first and suitable for **one-time project runs**. It m
 
 - Use a pure-Go SQLite driver to track discovered sources, processing status, artifact paths and metadata, validation, compression, transfer attempts, and successful completion.
 - **Resume** is the normal mode: reconcile SQLite state with local artifacts and remote delivery status; retry only incomplete or failed work.
-- **Fresh** discards/resets the SQLite tracking state and discovers everything anew. **It must not delete already-exported files**, whether local or remote. A fresh run may encounter existing outputs, so specify non-destructive collision/reuse behavior rather than assuming they can be overwritten.
+- **Fresh** discards/resets the SQLite tracking state and discovers everything anew **as though the program had never run**; it performs **no special existing-remote-file discovery or comparison**. **Fresh must not delete existing exported files** simply to reset state. Any remote name collisions during subsequent normal transfer operations must be handled safely and reported; the engineer running a fresh job is responsible for dealing with old artifacts.
 - Support graceful signal handling, explicit cancellation, and crash-safe restart from intermediate stages. Ensure concurrent workers cannot claim the same unit of work at the same time.
+
+## Stage artifact cleanup and retention
+
+Default artifact lifecycle:
+1. Successful export produces a CSV. Keep it through fast validation.
+2. If gzip is enabled, write and validate the gzip file; **only on successful compression delete the source CSV**.
+3. On successful, verified SCP/SFTP transfer, **delete the staged gzip** (if gzip was enabled) **or staged CSV** (if compression was disabled), after durable success tracking.
+4. If the destination is local, retain the final CSV/gzip as the delivered result; do not delete the only copy.
+
+Provide CLI and equivalent INI options to **keep local CSV artifacts after compression** and **keep local CSV/gzip artifacts after remote delivery**, overriding the cleanup defaults independently at their respective stages. Never delete incomplete artifacts needed for recoverability without reconciling recorded state.
+
+## Optional read-only HTTP progress dashboard
+
+- **Disabled by default**. Enable through CLI or INI. Default configurable listening **port: 5050**. Bind to **localhost by default**; expose beyond localhost only by an explicit operator setting.
+- Serve a small, attractively styled, **read-only** HTML dashboard backed by **SQLite**. No user input, forms, file uploads, POST/PUT/DELETE endpoints, control actions, or secrets; dashboard requests must not mutate job state.
+- Display three progress bars, updated **when each file completes the relevant stage** (no streaming, per-byte updates required):
+  - **Export:** bytes of completed exports compared with the estimated total bytes to export. Clearly label any estimate and its basis.
+  - **Compression:** count of files successfully compressed compared with the total files requiring compression. Show N/A if gzip is disabled.
+  - **Remote transfer:** bytes of successfully delivered files compared with total bytes queued/planned for remote transfer. Show N/A for local-only delivery.
+- For **each stage** show the count of **active jobs/workers** and **pending queued files**, plus completed and failed counts. Show overall status and free staging space where available.
+- Persist stage-completion metrics in SQLite so a refresh/restart maintains the completed progress. Refresh the display periodically using safe read-only requests.
+- Use appropriate HTTP response security headers, avoid third-party scripts/assets, HTML-escape any names/paths, and keep the dashboard separate from credentials and control operations.
 
 ## Sample mode
 
-Offer a specific CLI/INI option that creates a **small sample from actual Splunk events**, producing representative CSV output to review with third parties. Sample mode should not be confused with full migration completion. The exact event limit, selection mechanism, output path, and whether sample records should persist in normal state remain to be finalized.
+Offer a CLI/INI **sample mode** that quickly exports **up to 100 actual events** from the first eligible discovered local bucket (or an explicitly selected index/bucket when configured) to a representative CSV. The **100-event cap is fixed**, not tunable. This is a quick preview, not a full export; it must not advance or corrupt the normal migration completion state. Print the sample output path.
 
 ## Acceptance criteria
 
@@ -111,20 +135,17 @@ The first production release must:
 - Run per indexer and emit CSVs in the hostname/index/bucket layout.
 - Optionally gzip before SCP/SFTP delivery.
 - Use distinct configurable export, compression, and transfer concurrency controls.
-- Enforce staging-disk thresholds and permit only space-releasing remote transfer while space-constrained.
+- Enforce 3×bucket-size×export-workers and CSV-size×compression-workers admission checks with a configurable 10 GiB default floor, periodic rechecks, and no mid-job pausing.
 - Validate cheaply, queue continuously, and retry failed work safely.
 - Resume after crash, termination, and SSH disconnection without silently duplicating deliveries.
-- Support both INI configuration and overriding CLI flags.
+- Support both INI configuration and overriding CLI flags, including stage-retention and optional read-only HTTP dashboard settings.
 - Provide actual-event sample CSV output and detailed operational logs.
 - Target and test the latest two major Splunk Enterprise versions.
 
-## Open design decisions
+## Remaining design details
 
-1. **Discovery:** Which sources are authoritative: `indexes.conf`/btool, index storage layout, or both? How should nonstandard volume paths and multiple Splunk instances be handled?
-2. **Staging capacity:** Define the conservative per-bucket size estimate/reservation formula, including overlapping export/compression pools and worst-case CSV expansion. Determine behavior for a bucket too large to stage even with all other workers idle.
-3. **Output retention:** After confirmed successful remote transfer, delete local staging artifacts immediately, retain for a configurable period, or use another policy? Remote transfers below the free-space threshold require a space-releasing policy.
-4. **Authentication:** Choose SSH private key, agent, password, and secure host-key verification options; choose how secrets are protected in INI files and CLI usage.
-5. **Transfer reconciliation:** Determine remote overwrite, matching/checksum, atomic rename, and handling of existing identical or conflicting destination files, especially with `--fresh`.
-6. **Sample semantics:** Define default record count, selection, location, and interaction with persistent state.
-7. **Compatibility:** Pin the concrete two major Splunk versions for release testing and verify `exporttool` CLI/output behavior.
-8. **CLI/config:** Agree on exact option names and whether INI can configure one destination or multiple destinations per run.
+- Verify the current two latest major Splunk Enterprise releases and the actual `exporttool` CLI semantics/CSV output with test fixtures.
+- Define the default Splunk index path resolution and diagnostics when btool fails.
+- Specify safe remote name-conflict and retry behavior without special remote prechecks in fresh mode.
+- Finalize CLI/INI setting names, host-key policy, password handling, and dashboard binding defaults.
+- Document behavior when staged output expands beyond space estimates, a filesystem fills during a running job, or an existing remote file conflicts with the next transfer.
