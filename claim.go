@@ -71,7 +71,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
    if !known||free>=required{chosen=j;break}
    if _,err=conn.ExecContext(ctx,`INSERT INTO disk_waits(job_id,stage,free_bytes,required_bytes,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
    ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,free_bytes=excluded.free_bytes,required_bytes=excluded.required_bytes,updated_at=CURRENT_TIMESTAMP`,
-   j.ID,stage,int64(free),int64(required));err!=nil{return Job{},false,err}
+   j.ID,stage,clampSQLiteUint(free),clampSQLiteUint(required));err!=nil{return Job{},false,err}
    if time.Since(lastLog[j.ID])>=5*time.Minute{
     log.Printf("waiting for disk bucket=%s stage=%s free=%d required=%d",j.Bucket,stage,free,required)
     lastLog[j.ID]=time.Now()
@@ -89,4 +89,9 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  if _,err=conn.ExecContext(ctx,"COMMIT");err!=nil{return Job{},false,err}
  committed=true
  return chosen,chosen.ID!=0,nil
+}
+
+func clampSQLiteUint(n uint64)int64{
+ if n>math.MaxInt64{return math.MaxInt64}
+ return int64(n)
 }
