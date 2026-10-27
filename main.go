@@ -28,7 +28,7 @@ func main(){
   active:=0;pending:=0
   for _,j:=range jobs{
    if ctx.Err()!=nil{return}
-   if j.Stage=="done"{continue}
+   if j.Stage=="export_done"||j.Stage=="done"{continue}
    pending++
    if j.Stage!="export_pending"{continue}
    if active>=c.ExportWorkers{break}
@@ -54,7 +54,7 @@ func main(){
    j.CSV=target;j.BytesCSV=st.Size()
    if e:=transition(db,j.ID,"export_running","export_done",j);e!=nil{log.Print(e)}
   }
-  if pending==0{log.Print("migration completed");return}
+  if pending==0{log.Print("initial export phase completed; gzip and remote delivery are not implemented in this branch");return}
   // Later pipeline stages are intentionally not activated in this initial implementation.
   log.Print("initial build: exported files remain staged; gzip/delivery pipeline not yet implemented")
   select{case <-ctx.Done():return;case <-time.After(c.interval()):}
