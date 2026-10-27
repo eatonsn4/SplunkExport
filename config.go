@@ -67,6 +67,7 @@ func loadConfig(args []string) (Config,error) {
   for _,x:=range []struct{k string;p *string}{{"splunk",&c.Splunk},{"index_root",&c.IndexRoot},{"indexes",&c.Indexes},{"stage",&c.Stage},{"db",&c.DB},{"destination",&c.Destination},{"protocol",&c.Protocol},{"remote_host",&c.RemoteHost},{"remote_user",&c.RemoteUser},{"remote_password",&c.RemotePassword},{"remote_path",&c.RemotePath},{"known_hosts",&c.KnownHosts},{"dashboard_bind",&c.DashboardBind},{"exporttool",&c.ExportTool}} {readString(x.k,x.p)}
   for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
   for _,x:=range []struct{k string;p *float64}{{"min_free_gb",&c.MinFreeGB},{"export_space_multiplier",&c.Multiplier}} {if e:=readFloat(x.k,x.p);e!=nil{return c,e}}
+  if ds:=cfg.Section("disk");ds.HasKey("export_space_multiplier"){v,e:=ds.Key("export_space_multiplier").Float64();if e!=nil{return c,e};c.Multiplier=v}
   for _,x:=range []struct{k string;p *bool}{{"gzip",&c.Gzip},{"keep_csv",&c.KeepCSV},{"keep_final",&c.KeepFinal},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
  }
  fs:=flag.NewFlagSet("splunkexport",flag.ContinueOnError)
@@ -104,6 +105,7 @@ func loadConfig(args []string) (Config,error) {
  if math.IsNaN(c.Multiplier)||math.IsInf(c.Multiplier,0)||c.Multiplier<=0{return c,errors.New("export multiplier must be finite and positive")}
  if math.IsNaN(c.MinFreeGB)||math.IsInf(c.MinFreeGB,0)||c.MinFreeGB<0{return c,errors.New("minimum free space must be nonnegative")}
  if c.RetrySeconds<1{return c,errors.New("retry seconds must be positive")}
+ if c.Fresh&&c.Sample{return c,errors.New("fresh and sample must not be combined")}
  c.Protocol=strings.ToLower(c.Protocol)
  if c.Protocol!="local"&&c.Protocol!="scp"&&c.Protocol!="sftp"{return c,errors.New("protocol must be local, scp, or sftp")}
  if c.Protocol!="local"&&(c.RemoteHost==""||c.RemoteUser==""||c.RemotePassword==""||c.RemotePath==""||c.KnownHosts==""){return c,errors.New("remote transfer needs host, username, password, path and known-hosts")}
