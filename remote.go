@@ -4,8 +4,6 @@ import (
  "context"
  "crypto/sha256"
  "errors"
- "encoding/binary"
- "bytes"
  "fmt"
  "io"
  "os"
@@ -81,57 +79,4 @@ func equalDigest(a,b []byte)bool{
  for i:=range a{different|=a[i]^b[i]}
  return different==0
 }
-var _=errors.New
-
-func connectSSH(c Config)(*ssh.Client,error){
- verify,err:=knownhosts.New(c.KnownHosts);if err!=nil{return nil,err}
- return ssh.Dial("tcp",c.RemoteHost+":"+strconv.Itoa(c.RemotePort),&ssh.ClientConfig{
- User:c.RemoteUser,Auth:[]ssh.AuthMethod{ssh.Password(c.RemotePassword)},HostKeyCallback:verify,Timeout:20*time.Second})
-}
-
-// sendSCP uses the legacy SCP sink protocol over SSH. Paths are shell-quoted;
-// destination existence is checked separately to avoid overwriting completed files.
-func sendSCP(ctx context.Context,c Config,source,rel string)error{
- sshClient,err:=connectSSH(c);if err!=nil{return err};defer sshClient.Close()
- dst:=path.Join(c.RemotePath,filepath.ToSlash(rel))
- if !strings.HasPrefix(dst,"/"){return fmt.Errorf("SCP remote destination must be absolute")}
- if err=sshCommand(ctx,sshClient,"mkdir -p -- "+shellQuote(path.Dir(dst)));err!=nil{return err}
- // Preflight is advisory; SCP does not offer transactional no-clobber guarantees.
- if err=sshCommand(ctx,sshClient,"test ! -e "+shellQuote(dst));err!=nil{
-  return fmt.Errorf("SCP destination exists or cannot be checked: %s",dst)
- }
- src,err:=os.Open(source);if err!=nil{return err};defer src.Close()
- stat,err:=src.Stat();if err!=nil{return err}
- if !stat.Mode().IsRegular(){return fmt.Errorf("not a regular source file")}
- temp:=dst+".splunkexport-part"
- session,err:=sshClient.NewSession();if err!=nil{return err};defer session.Close()
- stdin,err:=session.StdinPipe();if err!=nil{return err}
- output:=new(bytes.Buffer);session.Stderr=output
- if err=session.Start("scp -t -- "+shellQuote(temp));err!=nil{return err}
- ack:=make(chan error,1)
- go func(){
-  _,e:=fmt.Fprintf(stdin,"C0600 %d %s\n",stat.Size(),path.Base(temp))
-  if e==nil{_,e=io.Copy(stdin,&contextReader{ctx:ctx,r:src})}
-  if e==nil{_,e=stdin.Write([]byte{0})}
-  ce:=stdin.Close();if e==nil{e=ce}
-  ack<-e
- }()
- select{
- case <-ctx.Done():_ =session.Close();return ctx.Err()
- case err=<-ack:if err!=nil{return err}
- }
- // Legacy scp server expects ack negotiations, so this is not production-safe
- // until sink acknowledgments are fully processed.
- if err=session.Wait();err!=nil{return fmt.Errorf("scp upload: %w: %s",err,output.String())}
- return sshCommand(ctx,sshClient,"test ! -e "+shellQuote(dst)+" && mv -- "+shellQuote(temp)+" "+shellQuote(dst))
-}
-func shellQuote(x string)string{return "'"+strings.ReplaceAll(x,"'","'\\''")+"'"}
-func sshCommand(ctx context.Context,client *ssh.Client,command string)error{
- if err:=ctx.Err();err!=nil{return err}
- s,err:=client.NewSession();if err!=nil{return err};defer s.Close()
- output,err:=s.CombinedOutput(command)
- if err!=nil{return fmt.Errorf("remote command failed: %w: %s",err,strings.TrimSpace(string(output)))}
- return nil
-}
-var _=binary.BigEndian
 var _=errors.New
