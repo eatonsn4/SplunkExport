@@ -8,13 +8,13 @@
 - Concurrent export, gzip, and local delivery workers with stage transitions.
 - SSH password-authenticated SFTP with host-key verification, temporary upload, size check and rename.
 - Read-only dashboard with file sorting/pagination and stage disk panels.
-- GitHub Actions build and test workflow for Linux and Windows.
+- GitHub Actions build and test workflow for Linux and Windows; an earlier workflow completed successfully on both platforms.\n- Added SQLite restart/retry tests and gzip test (new tests still require CI confirmation).
 
 ## Important remaining gaps
 - SCP protocol remains unimplemented (an explicit error is returned).
 - Remote destination space checks and complete transfer reconciliation are incomplete.
-- Fit-aware scheduler currently favors small jobs; no starvation prevention/aging yet.
-- Full crash recovery, rigorous artifact validation, retry tracking, and operational failure-injection tests need work.
+- Scheduler now tries FIFO and skips candidates that cannot meet admission thresholds; rigorous starvation/fairness policy and scheduling concurrency tests are still needed.
+- All three interrupted running stages are reset to pending and retry attempts are persisted; complete crash-safe artifact reconciliation, rigorous validation, exponential backoff and fault-injection tests remain unfinished.
 - Splunk exporttool arguments and hot-bucket exclusion need real Splunk/Windows integration tests.
 - Sample mode remains unimplemented.
 - Full dashboard queue status and remote capacity monitoring are incomplete.
