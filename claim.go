@@ -14,6 +14,14 @@ import (
 // admission based on the same previous running set.
 func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, lastLog map[int64]time.Time)(Job,bool,error){
  pending,running:=stageNames(stage)
+ // Network queries must not hold the SQLite write lock. A remote probe is
+ // advisory; the final upload still relies on server-side errors and checks.
+ remoteFree,remoteKnown:=uint64(0),false
+ if stage=="transfer"&&c.Protocol=="sftp"{
+  var probeErr error
+  remoteFree,probeErr=remoteFreeSpace(c)
+  if probeErr!=nil{log.Printf("remote free-space query unavailable (proceeding): %v",probeErr)}else{remoteKnown=true}
+ }
  conn,err:=db.Conn(ctx);if err!=nil{return Job{},false,err};defer conn.Close()
  if _,err=conn.ExecContext(ctx,"BEGIN IMMEDIATE");err!=nil{return Job{},false,err}
  committed:=false
@@ -46,10 +54,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   free:=uint64(0)
   admissionKnown:=true
   if stage=="transfer"&&c.Protocol!="local"{
-   if c.Protocol=="sftp"{
-    free,err=remoteFreeSpace(c)
-    if err!=nil{admissionKnown=false;log.Printf("remote free-space query unavailable: %v",err)}
-   }else{admissionKnown=false}
+   if c.Protocol=="sftp"{free=remoteFree;admissionKnown=remoteKnown}else{admissionKnown=false}
   }else{
    free,err=diskFree(folder)
    if err!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,err)}
