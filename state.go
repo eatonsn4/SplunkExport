@@ -1,6 +1,11 @@
 package main
 import("database/sql";"fmt";"time";_ "modernc.org/sqlite")
+// Job is the durable metadata for one logical (index, bucket) identity.
+// CSV event payloads are never stored in SQLite. Source can change when a
+// pending bucket moves between Splunk's warm and cold directories.
 type Job struct{ID int64;Index,Bucket,Source,Stage,CSV,Final,Error string;Size,BytesCSV,BytesFinal int64;Attempts int}
+// openState configures a single-connection SQLite handle, WAL mode, and the
+// idempotent state schema. Different workers use separate database handles.
 func openState(path string)(*sql.DB,error){
  db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
  db.SetMaxOpenConns(1)
@@ -18,9 +23,13 @@ func allJobs(db *sql.DB)([]Job,error){
  out:=[]Job{};for rows.Next(){var j Job;if e:=rows.Scan(&j.ID,&j.Index,&j.Bucket,&j.Source,&j.Size,&j.Stage,&j.CSV,&j.Final,&j.BytesCSV,&j.BytesFinal,&j.Attempts,&j.Error);e!=nil{return nil,e};out=append(out,j)}
  return out,rows.Err()
 }
+// transition performs a compare-and-swap stage update; zero rows affected
+// means the job is no longer in the expected source stage.
 func transition(db *sql.DB,id int64,from,to string,j Job)error{
  r,e:=db.Exec("UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from);if e!=nil{return e};n,_:=r.RowsAffected();if n!=1{return fmt.Errorf("transition rejected %d",id)};return nil
 }
+// resetRunning requeues work left in a running state after process restart.
+// Stage-specific handlers must reconcile any artifacts created before the crash.
 func resetRunning(db *sql.DB)error{
  _,e:=db.Exec(`UPDATE jobs SET stage=CASE stage
  WHEN 'export_running' THEN 'export_pending'
@@ -38,6 +47,8 @@ func retryDelay(attempt int)time.Duration{
  if d>time.Hour{d=time.Hour}
  return d
 }
+// recordFailure atomically returns a failed job to pending, increments its
+// attempt counter, and persists its next eligible retry deadline.
 func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
  tx,e:=db.Begin();if e!=nil{return e};defer tx.Rollback()
  r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=attempts+1 WHERE id=? AND stage=?",to,j.Error,id,from)
