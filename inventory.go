@@ -9,8 +9,9 @@ import (
  "path/filepath"
 )
 
-// ingestDiscovery never resets a previously tracked bucket's processing state.
-// Source path is unique in SQLite; later scans only insert unseen buckets.
+// ingestDiscovery inserts newly eligible logical (index, bucket) identities.
+// Rediscovery preserves running/completed states, while a still-pending job may
+// update its source path when a bucket rolls to cold. The cold path wins.
 func ingestDiscovery(db *sql.DB,jobs []Job)(int,error){
  inserted:=0
  for _,j:=range jobs{
@@ -35,6 +36,8 @@ func ingestDiscovery(db *sql.DB,jobs []Job)(int,error){
  }
  return inserted,nil
 }
+// periodicDiscovery rescans at the configured interval and inserts new jobs
+// without stopping active workers. It terminates with the process context.
 func periodicDiscovery(ctx context.Context,c Config){
  db,err:=openState(c.DB);if err!=nil{log.Printf("discovery database error: %v",err);return}
  defer db.Close()
