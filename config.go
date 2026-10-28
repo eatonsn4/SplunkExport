@@ -14,6 +14,8 @@ import (
  "gopkg.in/ini.v1"
 )
 
+// Config holds validated INI/CLI settings for one indexer process.
+// IncludeWarm is false by default, so only cold buckets are eligible.
 type Config struct {
  Splunk string
  IndexRoot string
@@ -52,6 +54,8 @@ func defaults() Config {
  RemotePort:22,ExportWorkers:2,GzipWorkers:2,TransferWorkers:2,Multiplier:2.25,MinFreeGB:10,
  RetrySeconds:30,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
 }
+// loadConfig applies defaults, optional INI values, then CLI overrides;
+// it validates worker counts, disk requirements, and remote credentials.
 func loadConfig(args []string) (Config,error) {
  c:=defaults()
  configPath:=""
