@@ -20,6 +20,8 @@ import (
  "golang.org/x/crypto/ssh/knownhosts"
 )
 
+// sendSFTP uploads through password-authenticated SSH with strict known_hosts
+// verification, a temporary remote name, and destination reconciliation.
 func sendSFTP(ctx context.Context,c Config,source,rel string)error{
  verify,err:=knownhosts.New(c.KnownHosts);if err!=nil{return err}
  client,err:=ssh.Dial("tcp",c.RemoteHost+":"+strconv.Itoa(c.RemotePort),&ssh.ClientConfig{
@@ -57,6 +59,7 @@ func (r *contextReader)Read(buf []byte)(int,error){
 
 // For remote SCP servers, use the SFTP subsystem if provided by the server.
 // This supports password auth without executing shell commands on the remote host.
+// deliverRemote dispatches to SFTP or legacy SCP transport based on config.
 func deliverRemote(ctx context.Context,c Config,source,rel string)error{
  if c.Protocol=="sftp"{return sendSFTP(ctx,c,source,rel)}
  if c.Protocol=="scp"{return sendSCP(ctx,c,source,rel)}
@@ -113,6 +116,8 @@ func scpAck(r *bufio.Reader)error{
 // sendSCP speaks the legacy SCP sink protocol with acknowledgment checks.
 // It requires the destination SSH server to support a standard scp binary and
 // POSIX shell commands; Windows is supported as the source OS.
+// sendSCP uses the legacy SCP sink protocol and requires POSIX shell tools on
+// the destination. Destination existence and remote digests are checked.
 func sendSCP(ctx context.Context,c Config,source,rel string)error{
  verify,err:=knownhosts.New(c.KnownHosts);if err!=nil{return err}
  client,err:=ssh.Dial("tcp",c.RemoteHost+":"+strconv.Itoa(c.RemotePort),&ssh.ClientConfig{
