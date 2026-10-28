@@ -16,6 +16,8 @@ import (
 func main() {
  if err:=run();err!=nil{log.Fatal(err)}
 }
+// run initializes configuration, persistent inventory, optional discovery, and all worker pools.
+// With periodic discovery enabled, idle workers remain alive to accept future cold buckets.
 func run()error {
  c,err:=loadConfig(os.Args[1:]);if err!=nil{return err}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
@@ -57,6 +59,8 @@ func stageNames(name string)(string,string) {
  }
 }
 
+// workLoop repeatedly claims one admitted job, executes its stage, and persists
+// failures for bounded-backoff retry. Disk deferrals are not failures.
 func workLoop(ctx context.Context,c Config,stage,host string,process func(context.Context,Config,Job,string)error){
  db,err:=openState(c.DB);if err!=nil{log.Printf("%s database error: %v",stage,err);return};defer db.Close()
  pending,running:=stageNames(stage)
@@ -88,6 +92,9 @@ func relativeFile(host string,j Job,gz bool)string{
  suffix:=".csv";if gz{suffix+=".gz"}
  return filepath.Join(host,j.Index,j.Bucket,j.Bucket+suffix)
 }
+// doExport invokes Splunk exporttool into a temporary CSV and advances the job
+// only after a nonempty staged result is published. Exporttool syntax is not yet
+// verified against a live Splunk Enterprise installation.
 func doExport(ctx context.Context,c Config,j Job,host string)error{
  db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
  final:=filepath.Join(c.Stage,relativeFile(host,j,false))
@@ -116,6 +123,8 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  next:="transfer_pending";if c.Gzip{next="gzip_pending"}
  return transition(db,j.ID,"export_running",next,j)
 }
+// doGzip compresses and validates the staged CSV, commits its next stage,
+// then optionally deletes the uncompressed staging artifact.
 func doGzip(ctx context.Context,c Config,j Job,host string)error{
  db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
  if j.CSV==""{return fmt.Errorf("missing staged CSV location")}
@@ -127,6 +136,8 @@ func doGzip(ctx context.Context,c Config,j Job,host string)error{
  if !c.KeepCSV{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
  return nil
 }
+// doTransfer delivers a staged CSV or gzip artifact via local copy, SCP, or
+// SFTP; after successful delivery it commits completion in SQLite.
 func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
  source:=j.CSV
