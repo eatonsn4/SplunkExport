@@ -1,5 +1,8 @@
 package main
 import("context";"fmt";"os";"os/exec";"path/filepath";"runtime";"strings")
+// discover enumerates closed Splunk bucket directories for configured indexes.
+// Cold directories are the default; IncludeWarm adds warm directories, never
+// active hot buckets. This is filesystem discovery, not a Splunk search.
 func discover(ctx context.Context,c Config)([]Job,error){
  paths:=map[string]string{}
  root:=c.IndexRoot
