@@ -1,5 +1,7 @@
 # SplunkExport
 
+> **Implementation documentation:** See [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) for code architecture, file responsibilities, SQLite schema, stage transitions, recovery, operator configuration and test limitations. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for current development readiness.
+
 SplunkExport is a planned Go CLI utility for high-throughput, resumable export of Splunk Enterprise events to CSV using Splunk's local `exporttool`. It is intended for one-time migrations (including deployments at approximately 400 TB scale) and reusable for future export projects. This README describes **requirements and intended behavior**, not capabilities already implemented.
 
 ## Design principles
