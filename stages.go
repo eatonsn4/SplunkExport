@@ -10,6 +10,8 @@ import (
  "path/filepath"
 )
 
+// compressCSV streams a staged CSV to a gzip .part file, flushes and syncs
+// it, then publishes the resulting .gz file on the staging filesystem.
 func compressCSV(src string)(string,int64,error){
  in,e:=os.Open(src);if e!=nil{return "",0,e};defer in.Close()
  target:=src+".gz"
@@ -26,6 +28,8 @@ func compressCSV(src string)(string,int64,error){
  return target,stat.Size(),nil
 }
 
+// copyLocal transfers an artifact to the local destination without treating
+// it as an SQLite completion until the caller's subsequent state transition.
 func copyLocal(ctx context.Context,source,target string)error{
  if e:=os.MkdirAll(filepath.Dir(target),0750);e!=nil{return e}
  if _,e:=os.Stat(target);e==nil{return fmt.Errorf("destination exists: %s",target)}
