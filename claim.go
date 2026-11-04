@@ -38,7 +38,8 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   return Job{},false,nil
  }
  localFree:=uint64(0)
- if stage!="transfer"||c.Protocol=="local"{
+ if stage!="transfer"||c.Protocol=="local"||c.Protocol=="nfs"{
+  if stage=="transfer"&&c.Protocol=="nfs"{if err=requireNFSMount(c.Destination);err!=nil{return Job{},false,err}}
   localFree,err=diskFree(folder)
   if err!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,err)}
  }
@@ -64,7 +65,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   for _,j:=range batch {
    required:=requiredSpace(largestWithCandidate([]int64{activeMax},j.Size),workers,multiplier,c.minBytes())
    free,known:=localFree,true
-   if stage=="transfer"&&c.Protocol!="local"{
+   if stage=="transfer"&&c.Protocol!="local"&&c.Protocol!="nfs"{
     free,known=remoteFree,remoteKnown
     if c.Protocol!="sftp"{known=false}
    }
