@@ -5,6 +5,7 @@ import (
  "context"
  "errors"
  "os"
+ "runtime"
  "path/filepath"
  "strings"
  "testing"
@@ -125,6 +126,9 @@ func TestVerifiedCopyRejectsReplacedPartialDuringVerification(t *testing.T){
   return os.WriteFile(partial,data,0600)
  }
  err:=copyVerified(context.Background(),src,target,guard)
- if err==nil||!strings.Contains(err.Error(),"partial transfer path changed"){t.Fatalf("replaced partial accepted: %v",err)}
+ if err==nil{t.Fatal("replaced partial accepted")}
+ // Windows can refuse to rename an open file outright, which is also a
+ // safe failure. Unix permits rename but must reject the replaced inode.
+ if runtime.GOOS!="windows"&&!strings.Contains(err.Error(),"partial transfer path changed"){t.Fatalf("unexpected inode error: %v",err)}
  if _,err=os.Stat(target);!errors.Is(err,os.ErrNotExist){t.Fatalf("published replaced partial: %v",err)}
 }
