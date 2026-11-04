@@ -84,7 +84,7 @@ func loadConfig(args []string) (Config,error) {
  fs.StringVar(&c.Stage,"stage",c.Stage,"local staging path")
  fs.StringVar(&c.DB,"db",c.DB,"SQLite state database path")
  fs.StringVar(&c.Destination,"destination",c.Destination,"local output root")
- fs.StringVar(&c.Protocol,"protocol",c.Protocol,"local, scp or sftp")
+ fs.StringVar(&c.Protocol,"protocol",c.Protocol,"local, nfs, scp or sftp")
  fs.StringVar(&c.RemoteHost,"remote-host",c.RemoteHost,"remote host")
  fs.IntVar(&c.RemotePort,"remote-port",c.RemotePort,"SSH port")
  fs.StringVar(&c.RemoteUser,"remote-user",c.RemoteUser,"SSH username")
@@ -116,8 +116,8 @@ func loadConfig(args []string) (Config,error) {
  if c.DiscoverySeconds<0{return c,errors.New("discovery seconds must be nonnegative")}
  if c.Fresh&&c.Sample{return c,errors.New("fresh and sample must not be combined")}
  c.Protocol=strings.ToLower(c.Protocol)
- if c.Protocol!="local"&&c.Protocol!="scp"&&c.Protocol!="sftp"{return c,errors.New("protocol must be local, scp, or sftp")}
- if c.Protocol!="local"&&(c.RemoteHost==""||c.RemoteUser==""||c.RemotePassword==""||c.RemotePath==""||c.KnownHosts==""){return c,errors.New("remote transfer needs host, username, password, path and known-hosts")}
+ if c.Protocol!="local"&&c.Protocol!="nfs"&&c.Protocol!="scp"&&c.Protocol!="sftp"{return c,errors.New("protocol must be local, nfs, scp, or sftp")}
+ if c.Protocol!="local"&&c.Protocol!="nfs"&&(c.RemoteHost==""||c.RemoteUser==""||c.RemotePassword==""||c.RemotePath==""||c.KnownHosts==""){return c,errors.New("remote transfer needs host, username, password, path and known-hosts")}
  if c.DashboardPort<1||c.DashboardPort>65535{return c,errors.New("invalid dashboard port")}
  for _,p:=range []*string{&c.Stage,&c.DB,&c.Destination} {a,e:=filepath.Abs(*p);if e!=nil{return c,e};*p=a}
  if c.Protocol=="local"&&c.Gzip&&c.KeepFinal { /* local destination is always retained */ }
