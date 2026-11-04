@@ -39,6 +39,7 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  defer dst.Close()
  partInfo,err:=dst.Stat();if err!=nil{return err}
  if !partInfo.Mode().IsRegular(){return fmt.Errorf("partial transfer is not a regular file: %s",tmp)}
+ if err=verifyOpenPartial(tmp,partInfo);err!=nil{return err}
 
  // Validate every byte of an existing partial prefix against the source.
  // A corrupt, oversized, or stale partial is restarted from byte zero;
@@ -83,12 +84,15 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  }
  if guard!=nil{if err=guard();err!=nil{return err}}
  if err=ctx.Err();err!=nil{return err}
+ if err=verifyOpenPartial(tmp,partInfo);err!=nil{return err}
  if err=os.Link(tmp,target);err!=nil{
   // Another worker may have published the final path between the initial
   // existence check and our link. Only an actual EEXIST is reconcilable.
   if errors.Is(err,os.ErrExist){return fmt.Errorf("%w: %s",errDestinationExists,target)}
   return fmt.Errorf("atomic no-overwrite publication failed for %s (filesystem must support hard links): %w",target,err)
  }
+ finalInfo,err:=os.Lstat(target);if err!=nil{return err}
+ if !finalInfo.Mode().IsRegular()||!os.SameFile(partInfo,finalInfo){return fmt.Errorf("published file identity changed: %s",target)}
  // The final path is now a second name for the verified inode. Read it again
  // after publication, before reporting success to SQLite.
  if guard!=nil{if err=guard();err!=nil{return err}}
@@ -106,4 +110,12 @@ func hashFileContext(ctx context.Context,path string)([32]byte,error){
  if _,err=io.Copy(h,&contextReader{ctx:ctx,r:f});err!=nil{return result,err}
  copy(result[:],h.Sum(nil))
  return result,nil
+}
+
+// verifyOpenPartial prevents a renamed or symlinked partial path from being
+// confused with the inode held open for the verified transfer.
+func verifyOpenPartial(path string, opened os.FileInfo) error {
+ atPath,err:=os.Lstat(path);if err!=nil{return err}
+ if !atPath.Mode().IsRegular()||!os.SameFile(opened,atPath){return fmt.Errorf("partial transfer path changed during copy: %s",path)}
+ return nil
 }
