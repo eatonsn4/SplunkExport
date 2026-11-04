@@ -43,7 +43,8 @@ func TestLocalTransferNeverMarksConflictingFinalDone(t *testing.T){
  var digest string;var bytes int64
  if err=db.QueryRow("SELECT sha256,bytes FROM delivery_integrity WHERE job_id=?",j.ID).Scan(&digest,&bytes);err!=nil{t.Fatal(err)}
  expected,err:=hashFile(source);if err!=nil{t.Fatal(err)}
- if digest!=fmt.Sprintf("%x",expected)||bytes!=int64(len("header\\nreal source content\\n")){t.Fatalf("integrity audit mismatch: %s %d",digest,bytes)}
+ st,err:=os.Stat(source);if err!=nil{t.Fatal(err)}
+ if digest!=fmt.Sprintf("%x",expected)||bytes!=st.Size(){t.Fatalf("integrity audit mismatch: %s %d",digest,bytes)}
  if _,err=os.Stat(target);err!=nil{t.Fatal(err)}
  if _,err=os.Stat(target+".part");!errors.Is(err,os.ErrNotExist){t.Fatalf("unneeded partial: %v",err)}
 }
