@@ -2,6 +2,7 @@ package main
 
 import (
  "context"
+ "errors"
  "fmt"
  "log"
  "os"
@@ -148,11 +149,17 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  if c.Protocol=="local"||c.Protocol=="nfs"{
   if c.Protocol=="nfs"{if e=requireNFSMount(c.Destination);e!=nil{return e}}
   target:=filepath.Join(c.Destination,rel)
-  if e=copyLocal(ctx,source,target);e!=nil{
-   // An interrupted run can leave a complete destination with no SQLite
-   // completion record. Reconcile it by matching the staged byte length.
+  var guard func()error
+  if c.Protocol=="nfs"{guard=func()error{return requireNFSMount(c.Destination)}}
+  if e=copyVerified(ctx,source,target,guard);e!=nil{
+   // Reconcile ONLY an already-existing final file, never a checksum,
+   // interrupted upload or lost-mount error. A hash match proves a prior
+   // run completed the data even if SQLite did not record the transition.
+   if c.Fresh||!errors.Is(e,errDestinationExists){return e}
+   if guard!=nil{if checkErr:=guard();checkErr!=nil{return checkErr}}
    same,checkErr:=sameFileSHA256(source,target)
-   if c.Fresh||checkErr!=nil||!same{return e}
+   if checkErr!=nil{return checkErr}
+   if !same{return fmt.Errorf("destination conflicts with staged artifact: %s",target)}
   }
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
