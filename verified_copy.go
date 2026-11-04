@@ -84,6 +84,9 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  if guard!=nil{if err=guard();err!=nil{return err}}
  if err=ctx.Err();err!=nil{return err}
  if err=os.Link(tmp,target);err!=nil{
+  // Another worker may have published the final path between the initial
+  // existence check and our link. Only an actual EEXIST is reconcilable.
+  if errors.Is(err,os.ErrExist){return fmt.Errorf("%w: %s",errDestinationExists,target)}
   return fmt.Errorf("atomic no-overwrite publication failed for %s (filesystem must support hard links): %w",target,err)
  }
  // The final path is now a second name for the verified inode. Read it again
