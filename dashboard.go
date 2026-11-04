@@ -89,9 +89,10 @@ func dashboardHandler(db *sql.DB,c Config)http.Handler{
    }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
    data.Disks=append(data.Disks,panel)
   }
-  if c.Protocol=="local"{
-   panel:=diskPanel{Name:"Local delivery"}
-   if free,e:=diskFree(c.Destination);e==nil{
+  if c.Protocol=="local"||c.Protocol=="nfs"{
+   name:="Local delivery";if c.Protocol=="nfs"{name="NFS delivery"}
+   panel:=diskPanel{Name:name}
+   if free,e:=deliveryFree(c);e==nil{
     panel.Free=fmt.Sprintf("%.1f GiB",float64(free)/(1<<30))
     largest:=active["transfer"];if candidate["transfer"]>largest{largest=candidate["transfer"]}
     if candidate["transfer"]==0{panel.Required="N/A";panel.Status="No pending job"}else{
