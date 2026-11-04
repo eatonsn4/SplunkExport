@@ -98,3 +98,18 @@ func TestVerifiedCopyRejectsTargetAndPartialSymlinks(t *testing.T){
   if err:=os.Remove(link);err!=nil{t.Fatal(err)}
  }
 }
+
+func TestVerifiedCopyPublicationRaceDoesNotOverwrite(t *testing.T){
+ src,target,data:=createTransferFixture(t)
+ calls:=0
+ guard:=func()error{
+  calls++
+  if calls==2{return os.WriteFile(target,[]byte("a different, concurrent destination"),0600)}
+  return nil
+ }
+ err:=copyVerified(context.Background(),src,target,guard)
+ if !errors.Is(err,errDestinationExists){t.Fatalf("expected atomic publication collision: %v",err)}
+ got,err:=os.ReadFile(target);if err!=nil{t.Fatal(err)}
+ if !bytes.Equal(got,[]byte("a different, concurrent destination")){t.Fatal("existing final was overwritten")}
+ if bytes.Equal(got,data){t.Fatal("race did not create an independent destination")}
+}
