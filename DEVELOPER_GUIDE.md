@@ -79,7 +79,7 @@ Expected final relative paths are:
 <hostname>/<index>/<bucket>/<bucket>.csv.gz
 ```
 
-`stage` holds intermediate CSV and gzip data. With a local destination, completed files remain in the destination tree. With a remote destination, staged final artifacts may be removed after a successful recorded transfer, depending on retention configuration. Gzip output is CRC-validated. File conflicts are not automatically overwritten; SHA-256 checks help reconcile matching prior deliveries. SCP reconciliation requires the remote host to provide `sha256sum` or `shasum`.
+`stage` holds intermediate CSV and gzip data. For an NFS destination (`protocol=nfs`), `destination` is an **already mounted** share path; the exporter does not perform mount negotiation. NFS output is written using the same staged-copy and no-clobber reconciliation as local delivery; successful transfers can clean up staged final artifacts. The daemon checks for an administrator-created `.splunkexport-nfs-ready` sentinel inside the mounted directory before startup and transfers, and on Linux also verifies that the destination's underlying filesystem is `nfs`/`nfs4` using `/proc/self/mountinfo`. Missing mounts fail closed rather than falling back to local storage. On Windows, the sentinel is the portable guard and the share must be mounted by Windows in advance. Never create the sentinel before mounting. Capacity is obtained from the mounted filesystem through the same stage admission check.\n\nWith a local destination, completed files remain in the destination tree. With a remote destination, staged final artifacts may be removed after a successful recorded transfer, depending on retention configuration. Gzip output is CRC-validated. File conflicts are not automatically overwritten; SHA-256 checks help reconcile matching prior deliveries. SCP reconciliation requires the remote host to provide `sha256sum` or `shasum`.
 
 ## Configuration quick reference
 
@@ -91,7 +91,7 @@ Expected final relative paths are:
 | `export_space_multiplier` | `2.25` | Staging capacity allowance |
 | `min_free_gb` | `10` | Disk admission floor |
 | `retry_seconds` | `30` | Scheduler sleep/check interval; failed jobs also have persisted exponential delay |
-| `protocol` | `local` | `local`, `sftp`, or legacy `scp` |
+| `protocol` | `local` | `local`, `nfs`, `sftp`, or legacy `scp`; choose `nfs` for the migration |
 | `gzip` | `false` | Output compression is opt-in in the current code |
 | `dashboard` | `false` | HTTP status; default bind `127.0.0.1:5050` |
 | `fresh` | `false` | Reset only SQLite; destination conflicts are **not** erased |
@@ -114,3 +114,13 @@ CI exercises Linux amd64 and Windows amd64. Tests cover SQLite state/restart beh
 Before unattended production migration, run a representative **small cold bucket** on the actual target Splunk Enterprise and operating system. Verify exporttool arguments and CSV rows, destination content, completed SQLite state, restart deduplication, and output collision behavior. For SSH delivery, validate known-host keys, authentication, interruption/resume, remote permissions, checksums, and remote filesystem capacity on the intended server.
 
 Synthetic CI tests are not a substitute for live Splunk or SSH integration; no production-grade guarantee is implied by passing tests.
+
+## NFS operator setup (preferred transfer mode)
+
+1. Mount the NFS export using the indexer's operating system before launching SplunkExport. Provision NFS access, permissions, and compatible locking semantics outside the application. Linux example: `mount -t nfs4 nfs-server:/exports/splunk /mnt/splunkexport` (adapt to your environment). On Windows, configure the system NFS client and mounted destination path in advance.
+2. **On the mounted share**, create the marker `.splunkexport-nfs-ready`. The marker should be a regular file; the exporter does not create it. A missing marker causes startup or transfer admission to fail instead of silently writing to the underlying mountpoint directory.
+3. Set `protocol=nfs` and `destination=/mnt/splunkexport` (or the Windows mounted path). `remote_*` and `known_hosts` settings are **not required** for NFS. Keep the SQLite database and staging directory on reliable **local** storage, not on the NFS share.
+4. Check capacity via the dashboard and confirm output is written under `<hostname>/<index>/<bucket>/`. Test a small cold bucket, mount disconnection, subsequent reconnection and restart before migration.
+5. Note that NFS storage errors and network stalls depend on the mounted client's OS behavior; SplunkExport does not implement an NFS protocol client or mount-manager. On Linux it additionally verifies that the destination resolves to an actual NFS mount. Windows validates the sentinel but does not inspect the OS's network filesystem type.
+
+SCP and SFTP remain alternative delivery protocols and are unchanged by NFS mode.
