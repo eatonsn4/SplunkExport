@@ -13,6 +13,10 @@ SplunkExport is a planned Go CLI utility for high-throughput, resumable export o
 - Persist progress in **SQLite using a pure-Go driver**, recover from interruption, and prevent unintended duplicate remote deliveries.
 - Minimize runtime and build dependencies; support the **latest two major Splunk Enterprise versions** at the time of release, with an explicitly tested compatibility matrix.
 
+## NFS destination (preferred for this migration)
+
+The exporter now accepts `--protocol nfs --destination <mounted-path>` or `protocol = nfs` in the INI configuration. **Mount the NFS export through the operating system first**. On the mounted share, create a regular file named `.splunkexport-nfs-ready` before starting SplunkExport; the exporter will not create or mount the share itself. On Linux it additionally verifies the destination resides on an NFS/NFSv4 filesystem. NFS uses the existing filesystem-copy pipeline, destination disk-space admission, checksum-based resume reconciliation, and read-only dashboard metrics. SCP, SFTP and ordinary local delivery remain available. See [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md#nfs-operator-setup-preferred-transfer-mode) for setup and failure precautions.
+
 ## Linux and Windows parity
 
 SplunkExport must run **directly on each local Splunk indexer**, whether that indexer uses Linux or Windows, with **identical features and operational behavior**. There is no Windows-only remote-bucket-reader mode or reduced-feature edition.
