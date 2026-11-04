@@ -113,3 +113,18 @@ func TestVerifiedCopyPublicationRaceDoesNotOverwrite(t *testing.T){
  if !bytes.Equal(got,[]byte("a different, concurrent destination")){t.Fatal("existing final was overwritten")}
  if bytes.Equal(got,data){t.Fatal("race did not create an independent destination")}
 }
+
+func TestVerifiedCopyRejectsReplacedPartialDuringVerification(t *testing.T){
+ src,target,data:=createTransferFixture(t)
+ calls:=0
+ guard:=func()error{
+  calls++
+  if calls!=2{return nil}
+  partial:=target+".part"
+  if err:=os.Rename(partial,partial+".moved");err!=nil{return err}
+  return os.WriteFile(partial,data,0600)
+ }
+ err:=copyVerified(context.Background(),src,target,guard)
+ if err==nil||!strings.Contains(err.Error(),"partial transfer path changed"){t.Fatalf("replaced partial accepted: %v",err)}
+ if _,err=os.Stat(target);!errors.Is(err,os.ErrNotExist){t.Fatalf("published replaced partial: %v",err)}
+}
