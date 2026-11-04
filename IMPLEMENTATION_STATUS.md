@@ -83,3 +83,10 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - Sample mode writes at most 100 CSV event rows, using a full temporary export first. It does not alter migration jobs, but is not a low-disk-cost sample and exporttool flags remain unverified.
 - Manual/tag-triggered Linux amd64 and Windows amd64 release binary workflow added, with SHA-256 checksums.
 - Newest changes still await CI confirmation. Live Splunk, SCP/SFTP integration, and sustained failure injection have not been verified.
+
+## NFS destination transport
+
+- Added `protocol=nfs` for OS-mounted NFS filesystems; existing `local`, `scp`, and `sftp` remain supported. NFS uses local file-copy delivery and mounted destination disk-space admission, with the same destination reconciliation as local output.
+- Fail-closed NFS mount safety: required `.splunkexport-nfs-ready` sentinel on mounted share; Linux additionally verifies actual `nfs`/`nfs4` filesystem via `/proc/self/mountinfo`. NFS destination is **not** created automatically.
+- The dashboard now shows NFS capacity rather than marking the destination as an opaque SSH remote. Added NFS configuration, filesystem detection and false-mount rejection tests.
+- OS mounts, server availability, real NFS permissions, Linux/Windows mount reliability and interruption testing remain environment-dependent; the exporter does not implement an NFS protocol or mount a remote share itself.
