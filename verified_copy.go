@@ -11,6 +11,10 @@ import (
  "path/filepath"
 )
 
+// errDestinationExists indicates a separately published final path. Only this
+// error may be reconciled against the source in the SQLite transfer handler.
+var errDestinationExists = errors.New("destination already exists")
+
 // copyVerified delivers a staged artifact via a filesystem mount (local or NFS).
 // The stable .part file is retained after interruption for validated resumption.
 // No final path is published until the complete temporary file passes SHA-256.
@@ -19,7 +23,7 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  if err:=ctx.Err();err!=nil{return err}
  if guard!=nil{if err:=guard();err!=nil{return err}}
  if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{return err}
- if _,err:=os.Lstat(target);err==nil{return fmt.Errorf("destination already exists: %s",target)
+ if _,err:=os.Lstat(target);err==nil{return fmt.Errorf("%w: %s",errDestinationExists,target)
  }else if !errors.Is(err,os.ErrNotExist){return err}
 
  src,err:=os.Open(source);if err!=nil{return err};defer src.Close()
