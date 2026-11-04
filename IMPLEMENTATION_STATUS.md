@@ -90,3 +90,11 @@ Passing a Go build is not equivalent to migration readiness. See the project REA
 - Fail-closed NFS mount safety: required `.splunkexport-nfs-ready` sentinel on mounted share; Linux additionally verifies actual `nfs`/`nfs4` filesystem via `/proc/self/mountinfo`. NFS destination is **not** created automatically.
 - The dashboard now shows NFS capacity rather than marking the destination as an opaque SSH remote. Added NFS configuration, filesystem detection and false-mount rejection tests.
 - OS mounts, server availability, real NFS permissions, Linux/Windows mount reliability and interruption testing remain environment-dependent; the exporter does not implement an NFS protocol or mount a remote share itself.
+
+## Verified resumable NFS/local delivery (latest)
+
+- `.part` transfer artifacts are durable restart points. On retry the existing prefix is independently hashed against the staged source. A valid prefix is resumed; stale/corrupt/oversized partials restart at byte zero. Cancellation or loss of the mount before publication leaves the partial for retry.
+- Each new filesystem delivery is synced, SHA-256 checked against source and destination, published via atomic no-overwrite hard link, and hashed again at the final path. Before marking the job `done`, the handler rechecks both digests and stores SHA-256, delivered bytes and verification timestamp in the `delivery_integrity` SQLite table in the same transaction as the stage transition.
+- Reconciliation of previously published files is allowed only when the final path already exists and the SHA-256 content matches. Copy failures, mount errors and mismatches never silently become completed jobs. Fresh-mode final collisions remain rejected.
+- Added tests for complete copies, resumed prefixes, wrong or oversized prefixes, mount-guard interruptions, cancellation, symlinks, atomic publication races, conflicting final files, and rejected integrity records.
+- **Unverified production dependencies:** target NFS server must support hard links within the export; an NFS/client implementation lacking that feature fails safely and requires a supported mount. Test the exact Linux/Windows NFS client, mount-loss and reconnect behavior, permissions, crash consistency, throughput and control-plane restart on the actual destination before large-scale migration.
