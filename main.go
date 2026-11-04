@@ -23,6 +23,7 @@ func run()error {
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
  if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
+ if c.Protocol=="nfs"{if err=requireNFSMount(c.Destination);err!=nil{return err}}
  if err=os.MkdirAll(filepath.Dir(c.DB),0750);err!=nil{return err}
  if c.Fresh {
   for _,suffix:=range []string{"","-wal","-shm"} {
@@ -136,7 +137,7 @@ func doGzip(ctx context.Context,c Config,j Job,host string)error{
  if !c.KeepCSV{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
  return nil
 }
-// doTransfer delivers a staged CSV or gzip artifact via local copy, SCP, or
+// doTransfer delivers a staged CSV or gzip artifact via local/NFS copy, SCP, or
 // SFTP; after successful delivery it commits completion in SQLite.
 func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
@@ -144,7 +145,8 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  if c.Gzip{source=j.Final}
  if source==""{return fmt.Errorf("missing transfer artifact")}
  rel:=relativeFile(host,j,c.Gzip)
- if c.Protocol=="local"{
+ if c.Protocol=="local"||c.Protocol=="nfs"{
+  if c.Protocol=="nfs"{if e=requireNFSMount(c.Destination);e!=nil{return e}}
   target:=filepath.Join(c.Destination,rel)
   if e=copyLocal(ctx,source,target);e!=nil{
    // An interrupted run can leave a complete destination with no SQLite
