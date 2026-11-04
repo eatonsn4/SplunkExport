@@ -161,11 +161,14 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
    if checkErr!=nil{return checkErr}
    if !same{return fmt.Errorf("destination conflicts with staged artifact: %s",target)}
   }
+  // A successful filesystem copy (or crash reconciliation) is not "done"
+  // until its digest has been audited atomically with the SQLite stage.
+  if e=completeVerifiedDelivery(ctx,db,j,source,target,guard);e!=nil{return e}
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
+  j.Error=""
+  if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
  }
- j.Error=""
- if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
  if c.Protocol!="local"&&!c.KeepFinal{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
  return nil
 }
