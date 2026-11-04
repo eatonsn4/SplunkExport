@@ -52,16 +52,13 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  if prefix>0{
   partHash:=sha256.New()
   srcHash:=sha256.New()
-  if _,err=io.CopyN(srcHash,&contextReader{ctx:ctx,r:src},prefix);err!=nil{return fmt.Errorf("read source prefix: %w",err)}
+  if _,err=io.CopyN(io.MultiWriter(srcHash,h),&contextReader{ctx:ctx,r:src},prefix);err!=nil{return fmt.Errorf("read source prefix: %w",err)}
   if _,err=dst.Seek(0,io.SeekStart);err!=nil{return err}
   if _,err=io.CopyN(partHash,&contextReader{ctx:ctx,r:dst},prefix);err!=nil{return fmt.Errorf("read partial prefix: %w",err)}
   if !equalDigest(srcHash.Sum(nil),partHash.Sum(nil)){
    log.Printf("discarding corrupt or stale partial transfer %s",tmp)
    prefix=0
-  }else{
-   // Hash state is the existing source prefix, not the unverified destination.
-   if _,err=src.Seek(0,io.SeekStart);err!=nil{return err}
-   if _,err=io.CopyN(h,&contextReader{ctx:ctx,r:src},prefix);err!=nil{return err}
+   h.Reset()
   }
  }
  if prefix==0{
