@@ -84,13 +84,14 @@ func runSample(ctx context.Context,c Config,jobs []Job)error{
   guard=func()error{return requireNFSMount(c.Destination)}
   if err=guard();err!=nil{return err}
  }
- if err=copyVerified(ctx,source,target,guard);err!=nil{return fmt.Errorf("sample delivery: %w",err)}
+ proof,err:=copyVerifiedWithResult(ctx,source,target,guard)
+ if err!=nil{return fmt.Errorf("sample delivery: %w",err)}
  if guard!=nil{if err=guard();err!=nil{return err}}
- srcDigest,err:=hashFileContext(ctx,source);if err!=nil{return err}
- dstDigest,err:=hashFileContext(ctx,target);if err!=nil{return err}
- if srcDigest!=dstDigest{return fmt.Errorf("sample destination SHA-256 mismatch: %s",target)}
- st,err:=os.Stat(target);if err!=nil{return err}
- fmt.Printf("Verified sample delivery to %s (%d bytes; SHA-256 %s)\n",target,st.Size(),hex.EncodeToString(dstDigest[:]))
+ st,err:=os.Lstat(target);if err!=nil{return err}
+ if !st.Mode().IsRegular()||!os.SameFile(st,proof.FinalInfo)||st.Size()!=proof.Bytes{
+  return fmt.Errorf("sample delivered file changed after verification: %s",target)
+ }
+ fmt.Printf("Verified sample delivery to %s (%d bytes; SHA-256 %s)\n",target,st.Size(),hex.EncodeToString(proof.SHA256[:]))
  return nil
 }
 func copyCSVSample(source,target string,limit int)error{
