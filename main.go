@@ -156,6 +156,11 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
  source:=j.CSV
  if c.Gzip{source=j.Final}
  if source==""{return fmt.Errorf("missing transfer artifact")}
+ // Record the beginning of this attempt. Completed transfers include
+ // their wall-clock duration even when multiple workers run concurrently.
+ if _,e=db.ExecContext(ctx,`INSERT INTO transfer_timings(job_id,started_unix_ns,completed_unix_ns,bytes)
+ VALUES(?,?,NULL,NULL) ON CONFLICT(job_id) DO UPDATE SET
+ started_unix_ns=excluded.started_unix_ns,completed_unix_ns=NULL,bytes=NULL`,j.ID,time.Now().UnixNano());e!=nil{return e}
  rel:=relativeFile(host,j,c.Gzip)
  if c.Protocol=="local"||c.Protocol=="nfs"{
   if c.Protocol=="nfs"{if e=requireNFSMount(c.Destination);e!=nil{return e}}
@@ -181,6 +186,11 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
   j.Error=""
   if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
+  // Remote transfer path retains its existing completion semantics.
+  // Timing is best-effort if the remote delivery lacks integrity metadata.
+  if st,statErr:=os.Stat(source);statErr==nil{
+   if _,timingErr:=db.ExecContext(ctx,"UPDATE transfer_timings SET completed_unix_ns=?,bytes=? WHERE job_id=?",time.Now().UnixNano(),st.Size(),j.ID);timingErr!=nil{log.Printf("transfer timing update: %v",timingErr)}
+  }
  }
  if c.Protocol!="local"&&!c.KeepStagedFile{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
  return nil
