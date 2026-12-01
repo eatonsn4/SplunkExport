@@ -54,7 +54,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  var cursor int64
  for {
   rows,qerr:=conn.QueryContext(ctx,`SELECT id,idx,bucket,source,source_size,stage,csv,final,csv_bytes,final_bytes,attempts,error
-   FROM jobs WHERE stage=? AND id>? AND NOT EXISTS (SELECT 1 FROM retry_schedule r WHERE r.job_id=jobs.id AND r.next_attempt_unix>?) ORDER BY id LIMIT 256`,pending,cursor,time.Now().Unix())
+   FROM jobs WHERE stage=? AND id>? AND NOT EXISTS (SELECT 1 FROM retry_schedule r WHERE r.job_id=jobs.id AND (r.next_attempt_unix>? OR r.last_attempt_unix>?)) ORDER BY id LIMIT 256`,pending,cursor,time.Now().Unix(),time.Now().Add(-minimumRetryInterval).Unix())
   if qerr!=nil{return Job{},false,qerr}
   batch:=make([]Job,0,256)
   for rows.Next(){
@@ -103,10 +103,10 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
    for {
     rows,qerr:=conn.QueryContext(ctx,`SELECT j.id,j.idx,j.bucket,j.source,j.source_size,j.stage,j.csv,j.final,j.csv_bytes,j.final_bytes,j.attempts,j.error,r.next_attempt_unix
      FROM jobs j JOIN retry_schedule r ON r.job_id=j.id
-     WHERE j.stage=? AND r.next_attempt_unix>?
+     WHERE j.stage=? AND r.next_attempt_unix>? AND r.last_attempt_unix<=?
      AND (r.next_attempt_unix>? OR (r.next_attempt_unix=? AND j.id>?))
      ORDER BY r.next_attempt_unix,j.id LIMIT 256`,
-     pending,time.Now().Unix(),deadlineCursor,deadlineCursor,idCursor)
+     pending,time.Now().Unix(),time.Now().Add(-minimumRetryInterval).Unix(),deadlineCursor,deadlineCursor,idCursor)
     if qerr!=nil{return Job{},false,qerr}
     type deferredJob struct{job Job;deadline int64}
     batch:=make([]deferredJob,0,256)
