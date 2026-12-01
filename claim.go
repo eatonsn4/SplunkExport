@@ -96,7 +96,7 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  if chosen.ID==0{
   var fresh int
   if err=conn.QueryRowContext(ctx,`SELECT EXISTS(
-   SELECT 1 FROM jobs WHERE stage=? AND attempts=0 LIMIT 1)`,pending).Scan(&fresh);err!=nil{return Job{},false,err}
+   SELECT 1 FROM jobs WHERE stage=? AND attempts=0 AND last_failure_unix=0 LIMIT 1)`,pending).Scan(&fresh);err!=nil{return Job{},false,err}
   if fresh==0{
    var deadlineCursor int64
    var idCursor int64
