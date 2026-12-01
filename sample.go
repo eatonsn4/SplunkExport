@@ -6,6 +6,7 @@ import (
  "errors"
  "fmt"
  "io"
+ "log"
  "os"
  "os/exec"
  "path/filepath"
@@ -17,8 +18,21 @@ import (
 // Only 100 event records (excluding the CSV header) are written to the sample.
 func runSample(ctx context.Context,c Config,jobs []Job)error{
  if len(jobs)==0{return errors.New("sample: no eligible cold/warm buckets")}
- j:=jobs[0]
- for _,candidate:=range jobs[1:]{if candidate.Size<j.Size{j=candidate}}
+ // Prefer the smallest bucket with a recognized raw journal. A directory
+ // alone is not evidence of exportable events; do not classify failures as
+ // empty buckets or silently remove them from the migration inventory.
+ var j Job
+ var journal string
+ for _,candidate:=range jobs{
+  file,probeErr:=bucketJournal(candidate.Source)
+  if probeErr!=nil{
+   log.Printf("sample: skipping candidate index=%s bucket=%s: %v",candidate.Index,candidate.Bucket,probeErr)
+   continue
+  }
+  if journal==""||candidate.Size<j.Size{j=candidate;journal=file}
+ }
+ if journal==""{return fmt.Errorf("sample: none of %d discovered buckets has a readable journal.zst, journal.gz, or journal.lz4",len(jobs))}
+ log.Printf("sample: selected index=%s bucket=%s journal=%s source_bytes=%d",j.Index,j.Bucket,journal,j.Size)
  fits,free,required,err:=canStart(c.Stage,j.Size,1,c.Multiplier,c.minBytes())
  if err!=nil{return err}
  if !fits{return fmt.Errorf("sample needs staging space: free=%d required=%d",free,required)}
@@ -33,7 +47,7 @@ func runSample(ctx context.Context,c Config,jobs []Job)error{
  if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,temporary,"-csv")
  }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,temporary,"-csv")}
  output,err:=cmd.CombinedOutput()
- if err!=nil{return fmt.Errorf("sample exporttool: %w: %s",err,strings.TrimSpace(string(output)))}
+ if err!=nil{return fmt.Errorf("sample exporttool failed for index=%s bucket=%s journal=%s (journal exists but is not proof exporttool can decode it): %w: %s",j.Index,j.Bucket,journal,err,strings.TrimSpace(string(output)))}
  dst:=filepath.Join(sampleDir,j.Bucket+".sample.csv")
  if err=copyCSVSample(temporary,dst,100);err!=nil{return err}
  fmt.Printf("Wrote up to 100 events to %s\n",dst)
