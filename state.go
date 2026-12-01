@@ -1,5 +1,5 @@
 package main
-import("database/sql";"fmt";"time";_ "modernc.org/sqlite")
+import("context";"database/sql";"fmt";"time";_ "modernc.org/sqlite")
 // Job is the durable metadata for one logical (index, bucket) identity.
 // CSV event payloads are never stored in SQLite. Source can change when a
 // pending bucket moves between Splunk's warm and cold directories.
@@ -107,7 +107,16 @@ func allJobs(db *sql.DB)([]Job,error){
 // transition performs a compare-and-swap stage update; zero rows affected
 // means the job is no longer in the expected source stage.
 func transition(db *sql.DB,id int64,from,to string,j Job)error{
- r,e:=db.Exec("UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from);if e!=nil{return e};n,_:=r.RowsAffected();if n!=1{return fmt.Errorf("transition rejected %d",id)};return nil
+ return transitionContext(context.Background(),db,id,from,to,j)
+}
+func transitionContext(ctx context.Context,db *sql.DB,id int64,from,to string,j Job)error{
+ return retrySQLiteBusy(ctx,"stage transition",func()error{
+  r,e:=db.ExecContext(ctx,"UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from)
+  if e!=nil{return persistenceError("stage transition",e)}
+  n,e:=r.RowsAffected();if e!=nil{return persistenceError("transition row count",e)}
+  if n!=1{return persistenceError("stage transition",fmt.Errorf("transition rejected %d",id))}
+  return nil
+ })
 }
 // resetRunning requeues work left in a running state after process restart.
 // Stage-specific handlers must reconcile any artifacts created before the crash.
@@ -147,7 +156,12 @@ func terminalStage(stage string)bool{
 // Explicitly pass exportToolFailed=true from doExport's command error path;
 // direct legacy test calls default to true for the export_running stage.
 func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries int,noEvents bool,exportToolFailed ...bool)error{
- tx,e:=db.Begin();if e!=nil{return e};defer tx.Rollback()
+ return recordClassifiedFailureContext(context.Background(),db,id,from,to,j,maxRetries,noEvents,exportToolFailed...)
+}
+
+func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from,to string,j Job,maxRetries int,noEvents bool,exportToolFailed ...bool)error{
+ return retrySQLiteBusy(ctx,"record failure and retry",func()error{
+ tx,e:=db.BeginTx(ctx,nil);if e!=nil{return e};defer tx.Rollback()
  var previousFailures,previousNoEvents,previousToolFailures int
  if e=tx.QueryRow("SELECT attempts,no_events_attempts,exporttool_attempts FROM jobs WHERE id=? AND stage=?",id,from).Scan(&previousFailures,&previousNoEvents,&previousToolFailures);e!=nil{return e}
  isTool:=from=="export_running"
@@ -179,6 +193,7 @@ func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries
   ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
  }
  return tx.Commit()
+ })
 }
 
 // recheckFailuresOnResume reclaims terminal exporttool failures on every
