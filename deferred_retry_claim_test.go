@@ -191,3 +191,16 @@ func TestRetryFloorPersistsOnResumeEvenWhenScheduleClears(t *testing.T){
  j,claimed:=claimDeferred(t,db,c,"export")
  if !claimed||j.ID!=id{t.Fatalf("rechecked bucket not eligible after minute: %+v %v",j,claimed)}
 }
+
+func TestSuccessfulExportDoesNotDelayFirstTransfer(t *testing.T){
+ db,c:=newDeferredClaimDB(t)
+ id:=insertDeferredClaimJob(t,db,"db_export_success","export_pending",1,0)
+ if _,err:=db.Exec("UPDATE jobs SET stage='export_running',last_failure_unix=? WHERE id=?",time.Now().Unix()+1,id);err!=nil{t.Fatal(err)}
+ j:=Job{ID:id,CSV:"/fake/staged.csv",BytesCSV:10}
+ if err:=transition(db,id,"export_running","transfer_pending",j);err!=nil{t.Fatal(err)}
+ var last int64
+ if err:=db.QueryRow("SELECT last_failure_unix FROM jobs WHERE id=?",id).Scan(&last);err!=nil{t.Fatal(err)}
+ if last!=0{t.Fatalf("success did not clear prior export retry age: %d",last)}
+ next,claimed:=claimDeferred(t,db,c,"transfer")
+ if !claimed||next.ID!=id{t.Fatalf("first transfer blocked by old export failure: claimed=%v job=%+v",claimed,next)}
+}
