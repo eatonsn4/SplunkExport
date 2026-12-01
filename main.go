@@ -25,6 +25,11 @@ func run()error {
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
  if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
  if c.Protocol=="nfs"{if err=requireNFSMount(c.Destination);err!=nil{return err}}
+ if c.Sample {
+  discovered,sampleErr:=discover(ctx,c)
+  if sampleErr!=nil{return sampleErr}
+  return runSample(ctx,c,discovered)
+ }
  if err=os.MkdirAll(filepath.Dir(c.DB),0750);err!=nil{return err}
  if c.Fresh {
   for _,suffix:=range []string{"","-wal","-shm"} {
@@ -41,7 +46,6 @@ func run()error {
   if oldReplicas>0{return fmt.Errorf("refusing to run: SQLite inventory contains %d unfinished rb_* replica jobs from an earlier run; review/archive state before proceeding, or explicitly opt in with --include-replicas (unsafe without cluster-wide deduplication)",oldReplicas)}
  }
  discovered,err:=discoverWithState(ctx,c,db);if err!=nil{return err}
- if c.Sample{return runSample(ctx,c,discovered)}
  if _,err=ingestDiscovery(db,discovered);err!=nil{return err}
  if c.DiscoverySeconds>0{go periodicDiscovery(ctx,c)}
  if c.Dashboard {go serveDashboard(db,c)}
