@@ -161,3 +161,33 @@ func TestNormalEligibleRetryHonorsHardSixtySecondFloor(t *testing.T){
  job,claimed=claimDeferred(t,db,c,"export")
  if !claimed||job.ID!=id{t.Fatalf("eligible retry was not claimed: claimed=%v job=%+v",claimed,job)}
 }
+
+func TestRecordedFailureCannotImmediatelyRetryEvenInDrainMode(t *testing.T){
+ db,c:=newDeferredClaimDB(t)
+ id:=insertDeferredClaimJob(t,db,"db_repeated_failure","export_pending",0,0)
+ if _,err:=db.Exec("UPDATE jobs SET stage='export_running' WHERE id=?",id);err!=nil{t.Fatal(err)}
+ j:=Job{ID:id,Bucket:"db_repeated_failure",Error:"exporttool error"}
+ if err:=recordClassifiedFailure(db,id,"export_running","export_pending",j,20,false,true);err!=nil{t.Fatal(err)}
+ var retryAt,lastFailure int64
+ if err:=db.QueryRow("SELECT last_failure_unix FROM jobs WHERE id=?",id).Scan(&lastFailure);err!=nil{t.Fatal(err)}
+ if err:=db.QueryRow("SELECT next_attempt_unix FROM retry_schedule WHERE job_id=?",id).Scan(&retryAt);err!=nil{t.Fatal(err)}
+ if lastFailure<=time.Now().Unix()||retryAt<time.Now().Unix()+59{t.Fatalf("missing hard retry floor: last=%d next=%d",lastFailure,retryAt)}
+ if j,claimed:=claimDeferred(t,db,c,"export");claimed{t.Fatalf("freshly failed bucket requeued immediately: %+v",j)}
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Add(-61*time.Second).Unix(),id);err!=nil{t.Fatal(err)}
+ j2,claimed:=claimDeferred(t,db,c,"export")
+ if !claimed||j2.ID!=id{t.Fatalf("aged bucket not reclaimed in drain mode: claimed=%v job=%+v",claimed,j2)}
+}
+
+func TestRetryFloorPersistsOnResumeEvenWhenScheduleClears(t *testing.T){
+ db,c:=newDeferredClaimDB(t)
+ id:=insertDeferredClaimJob(t,db,"db_failed_on_restart","export_pending",1,45*time.Minute)
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=?,error='previous failure' WHERE id=?",time.Now().Unix()+1,id);err!=nil{t.Fatal(err)}
+ if _,err:=recheckFailuresOnResume(db,true);err!=nil{t.Fatal(err)}
+ var count int
+ if err:=db.QueryRow("SELECT COUNT(*) FROM retry_schedule WHERE job_id=?",id).Scan(&count);err!=nil{t.Fatal(err)}
+ if count!=0{t.Fatal("resume did not clear old retry deadline")}
+ if j,claimed:=claimDeferred(t,db,c,"export");claimed{t.Fatalf("resume bypassed 60-second minimum: %+v",j)}
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Add(-61*time.Second).Unix(),id);err!=nil{t.Fatal(err)}
+ j,claimed:=claimDeferred(t,db,c,"export")
+ if !claimed||j.ID!=id{t.Fatalf("rechecked bucket not eligible after minute: %+v %v",j,claimed)}
+}
