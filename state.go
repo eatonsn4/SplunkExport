@@ -76,7 +76,7 @@ func openState(path string)(*sql.DB,error){
    if column.name=="last_failure_unix"{
     // Legacy attempts have no reliable recorded time. Require at least
     // one minute from upgrade rather than accidentally retrying too soon.
-    if _,e=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE attempts>0",time.Now().Unix());e!=nil{db.Close();return nil,e}
+    if _,e=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE attempts>0",time.Now().Unix()+1);e!=nil{db.Close();return nil,e}
    }
    if column.name=="exporttool_attempts"{
     // Legacy total attempts are best-effort evidence only when the latest
@@ -188,7 +188,7 @@ func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from
   target=stageFailedReview
   failedFrom=from
  }
- r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=?,exporttool_attempts=?,failed_from_stage=?,last_failure_unix=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,toolAttempts,failedFrom,time.Now().Unix(),id,from)
+ r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=?,exporttool_attempts=?,failed_from_stage=?,last_failure_unix=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,toolAttempts,failedFrom,time.Now().Unix()+1,id,from)
  if e!=nil{return e}
  n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
