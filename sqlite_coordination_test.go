@@ -35,7 +35,10 @@ func TestTransitionWaitsForConcurrentSQLiteWriter(t *testing.T){
  case <-time.After(250*time.Millisecond):
  }
  var stage string
- if err=keeper.QueryRow("SELECT stage FROM jobs WHERE id=?",j.ID).Scan(&stage);err!=nil{t.Fatal(err)}
+ // WAL permits independent readers during an active writer transaction.
+ observer,observerErr:=openRuntimeState(path);if observerErr!=nil{t.Fatal(observerErr)}
+ defer observer.Close()
+ if err=observer.QueryRow("SELECT stage FROM jobs WHERE id=?",j.ID).Scan(&stage);err!=nil{t.Fatal(err)}
  if stage!="export_pending"{t.Fatalf("premature state update %s",stage)}
  if _,err=blocker.ExecContext(context.Background(),"ROLLBACK");err!=nil{t.Fatal(err)}
  released=true
