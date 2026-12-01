@@ -14,6 +14,8 @@ import (
  "time"
 )
 
+var errExportNoEvents = errors.New("exporttool reported no events")
+
 func main() {
  if err:=run();err!=nil{log.Fatal(err)}
 }
@@ -22,9 +24,11 @@ func main() {
 func run()error {
  args:=os.Args[1:]
  statusOnly:=len(args)>0&&args[0]=="status"
- if statusOnly{args=args[1:]}
+ failureDetail:=len(args)>0&&args[0]=="failuredetail"
+ if statusOnly||failureDetail{args=args[1:]}
  c,err:=loadConfig(args);if err!=nil{return err}
  if statusOnly{return printCLIStatusWithConfig(c,os.Stdout)}
+ if failureDetail{return printFailureDetailWithConfig(c,os.Stdout)}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
  if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
@@ -131,7 +135,7 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
   if err!=nil{
    log.Printf("stage=%s worker=%s failed bucket=%s elapsed=%s: %v",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond),err)
    job.Error=err.Error()
-   if e:=recordFailure(db,job.ID,running,pending,job);e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
+   if e:=recordClassifiedFailure(db,job.ID,running,pending,job,c.MaxExporterRetries,stage=="export"&&errors.Is(err,errExportNoEvents));e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
   }else{
    log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
@@ -161,8 +165,16 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,tmp,"-csv")
  }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,tmp,"-csv")}
  out,e:=cmd.CombinedOutput()
- if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
- st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
+ if e!=nil{
+  if strings.Contains(strings.ToLower(string(out)),"no events"){
+   return fmt.Errorf("%w: exporttool error: %v: %s",errExportNoEvents,e,strings.TrimSpace(string(out)))
+  }
+  return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))
+ }
+ st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{
+  if strings.Contains(strings.ToLower(string(out)),"no events"){return fmt.Errorf("%w: empty export file: %s",errExportNoEvents,j.Bucket)}
+  return fmt.Errorf("empty export file: %s",j.Bucket)
+ }
  if _,statErr:=os.Stat(final);statErr==nil{
   if c.Fresh{return fmt.Errorf("fresh run staged CSV already exists: %s",final)}
   // The process may have crashed after publishing the CSV but before
