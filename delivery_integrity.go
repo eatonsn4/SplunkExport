@@ -45,26 +45,28 @@ func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job,
  if err=ctx.Err();err!=nil{return err}
  if guard!=nil{if err=guard();err!=nil{return err}}
 
- tx,err:=db.BeginTx(ctx,nil);if err!=nil{return err}
- defer tx.Rollback()
- result,err:=tx.ExecContext(ctx,"UPDATE jobs SET stage='done',csv=?,final=?,csv_bytes=?,final_bytes=?,error='' WHERE id=? AND stage='transfer_running'",
-  job.CSV,job.Final,job.BytesCSV,job.BytesFinal,job.ID)
- if err!=nil{return err}
- n,err:=result.RowsAffected();if err!=nil{return err}
- if n!=1{return fmt.Errorf("verified completion rejected for job %d",job.ID)}
- var digest string
- switch proof.Mode{
- case "sha256":
-  digest=hex.EncodeToString(proof.SHA256[:])
-  if len(digest)!=sha256.Size*2{return fmt.Errorf("unexpected SHA-256 encoding")}
- case "size":
-  // The old schema requires a non-NULL SHA-256 value. An empty string
-  // explicitly means NOT HASHED, never a fabricated hash.
-  digest=""
- default:
-  return fmt.Errorf("unsupported proof verification mode %q",proof.Mode)
- }
- if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes,verification_mode) VALUES(?,?,?,?)",job.ID,digest,proof.Bytes,proof.Mode);err!=nil{return err}
- if _,err=tx.ExecContext(ctx,`UPDATE transfer_timings SET completed_unix_ns=?,bytes=? WHERE job_id=? AND completed_unix_ns IS NULL`,time.Now().UnixNano(),proof.Bytes,job.ID);err!=nil{return err}
- return tx.Commit()
+ return retrySQLiteBusy(ctx,"verified delivery completion",func()error{
+  // Each attempt opens and closes its own short transaction. A failed
+  // commit or SQLITE_BUSY must not trigger another physical transfer.
+  tx,err:=db.BeginTx(ctx,nil);if err!=nil{return err}
+  defer tx.Rollback()
+  result,err:=tx.ExecContext(ctx,"UPDATE jobs SET stage='done',csv=?,final=?,csv_bytes=?,final_bytes=?,error='' WHERE id=? AND stage='transfer_running'",
+   job.CSV,job.Final,job.BytesCSV,job.BytesFinal,job.ID)
+  if err!=nil{return err}
+  n,err:=result.RowsAffected();if err!=nil{return err}
+  if n!=1{return fmt.Errorf("verified completion rejected for job %d",job.ID)}
+  var digest string
+  switch proof.Mode{
+  case "sha256":
+   digest=hex.EncodeToString(proof.SHA256[:])
+   if len(digest)!=sha256.Size*2{return fmt.Errorf("unexpected SHA-256 encoding")}
+  case "size":
+   digest=""
+  default:
+   return fmt.Errorf("unsupported proof verification mode %q",proof.Mode)
+  }
+  if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes,verification_mode) VALUES(?,?,?,?)",job.ID,digest,proof.Bytes,proof.Mode);err!=nil{return err}
+  if _,err=tx.ExecContext(ctx,`UPDATE transfer_timings SET completed_unix_ns=?,bytes=? WHERE job_id=? AND completed_unix_ns IS NULL`,time.Now().UnixNano(),proof.Bytes,job.ID);err!=nil{return err}
+  return tx.Commit()
+ })
 }
