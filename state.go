@@ -10,7 +10,7 @@ func openState(path string)(*sql.DB,error){
  db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
  db.SetMaxOpenConns(1)
  for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=5000",
- "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,no_events_attempts INTEGER NOT NULL DEFAULT 0,error TEXT DEFAULT '')",
+ "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,no_events_attempts INTEGER NOT NULL DEFAULT 0,exporttool_attempts INTEGER NOT NULL DEFAULT 0,failed_from_stage TEXT NOT NULL DEFAULT '',error TEXT DEFAULT '')",
  "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)",
  "CREATE UNIQUE INDEX IF NOT EXISTS jobs_identity ON jobs(idx,bucket)",
  "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
@@ -54,6 +54,32 @@ func openState(path string)(*sql.DB,error){
   if _,e=db.Exec(`UPDATE jobs SET no_events_attempts=1
     WHERE stage IN ('export_pending','export_running')
     AND LOWER(error) LIKE '%no events%'`);e!=nil{db.Close();return nil,e}
+ }
+ // The exporttool limit must not include disk-admission, gzip or transfer failures.
+ for _,column:=range []struct{name,definition string}{
+  {"exporttool_attempts","INTEGER NOT NULL DEFAULT 0"},
+  {"failed_from_stage","TEXT NOT NULL DEFAULT ''"},
+ }{
+  rows,e:=db.Query("PRAGMA table_info(jobs)");if e!=nil{db.Close();return nil,e}
+  found:=false
+  for rows.Next(){
+   var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
+   if e=rows.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
+   if name==column.name{found=true}
+  }
+  if e==nil{e=rows.Err()}
+  rows.Close()
+  if e!=nil{db.Close();return nil,e}
+  if !found{
+   if _,e=db.Exec("ALTER TABLE jobs ADD COLUMN "+column.name+" "+column.definition);e!=nil{db.Close();return nil,e}
+   if column.name=="exporttool_attempts"{
+    // Legacy total attempts are best-effort evidence only when the latest
+    // failure was from exporttool; older inventories lack per-command counts.
+    if _,e=db.Exec(`UPDATE jobs SET exporttool_attempts=attempts
+      WHERE stage IN ('export_pending','export_running')
+      AND (LOWER(error) LIKE '%exporttool%' OR LOWER(error) LIKE '%no events%')`);e!=nil{db.Close();return nil,e}
+   }
+  }
  }
  // Older worker tables predate the optional idle-reason column.
  workerColumns,e:=db.Query("PRAGMA table_info(worker_activity)")
@@ -107,37 +133,40 @@ func retryDelay(attempt int)time.Duration{
 func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
  return recordClassifiedFailure(db,id,from,to,j,defaults().MaxExporterRetries,false)
 }
-
 const (
  stageSkippedReplica="skipped_nonsearchable_replica"
  stageSkippedNoEvents="skipped_no_events_in_bucket"
  stageFailedReview="failed_needs_review"
 )
-
 func terminalStage(stage string)bool{
  return stage=="done"||stage==stageSkippedReplica||stage==stageSkippedNoEvents||stage==stageFailedReview
 }
 
-// recordClassifiedFailure makes the retry/terminal decision in one transaction.
-// noEvents is determined from exporttool's diagnostic output, never exit code.
-// No-events has at most one scheduled retry, even across process restarts.
-// Other failures get MaxExporterRetries additional tries beyond their first
-// attempt, irrespective of whether the job was in export/gzip/transfer.
-func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries int,noEvents bool)error{
+// Only failed exporttool command executions consume max_exporter_retries.
+// An ordinary stage error remains pending with normal exponential backoff.
+// Explicitly pass exportToolFailed=true from doExport's command error path;
+// direct legacy test calls default to true for the export_running stage.
+func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries int,noEvents bool,exportToolFailed ...bool)error{
  tx,e:=db.Begin();if e!=nil{return e};defer tx.Rollback()
- var previousFailures,previousNoEvents int
- if e=tx.QueryRow("SELECT attempts,no_events_attempts FROM jobs WHERE id=? AND stage=?",id,from).Scan(&previousFailures,&previousNoEvents);e!=nil{return e}
+ var previousFailures,previousNoEvents,previousToolFailures int
+ if e=tx.QueryRow("SELECT attempts,no_events_attempts,exporttool_attempts FROM jobs WHERE id=? AND stage=?",id,from).Scan(&previousFailures,&previousNoEvents,&previousToolFailures);e!=nil{return e}
+ isTool:=from=="export_running"
+ if len(exportToolFailed)>0{isTool=exportToolFailed[0]&&from=="export_running"}
  attempts:=previousFailures+1
  noEventsAttempts:=previousNoEvents
- if noEvents{noEventsAttempts++}
+ toolAttempts:=previousToolFailures
+ if isTool{toolAttempts++}
+ if isTool&&noEvents{noEventsAttempts++}
  target:=to
- if noEvents&&noEventsAttempts>=2{
+ failedFrom:=""
+ if isTool&&noEvents&&noEventsAttempts>=2{
   target=stageSkippedNoEvents
   if len(j.Bucket)>=3&&j.Bucket[:3]=="rb_"{target=stageSkippedReplica}
- }else if !noEvents&&previousFailures>=maxRetries{
+ }else if isTool&&!noEvents&&previousToolFailures>=maxRetries{
   target=stageFailedReview
+  failedFrom=from
  }
- r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,id,from)
+ r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=?,exporttool_attempts=?,failed_from_stage=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,toolAttempts,failedFrom,id,from)
  if e!=nil{return e}
  n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
@@ -150,6 +179,36 @@ func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries
   ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
  }
  return tx.Commit()
+}
+
+// recheckFailuresOnResume reclaims terminal exporttool failures on every
+// ordinary restart. Do not reset a successful delivery or staged artifacts.
+// Reset the per-command retry budget so a new invocation can reassess errors.
+// Preserve the prior diagnostic until the retry actually succeeds.
+func recheckFailuresOnResume(db *sql.DB,includeReplicas bool)(int64,error){
+ tx,e:=db.Begin();if e!=nil{return 0,e};defer tx.Rollback()
+ where:="stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review')"
+ if !includeReplicas{where+=" AND bucket NOT GLOB 'rb_*'"}
+ // Terminal skips came from exporttool. Generic terminal errors from older
+ // versions can be at a later stage; preserve their artifacts and retry there.
+ result,e:=tx.Exec(`UPDATE jobs SET stage=CASE
+ WHEN stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket') THEN 'export_pending'
+ WHEN failed_from_stage='transfer_running' THEN 'transfer_pending'
+ WHEN failed_from_stage='gzip_running' THEN 'gzip_pending'
+ WHEN csv_bytes>0 AND final_bytes>0 THEN 'transfer_pending'
+ WHEN csv_bytes>0 THEN 'transfer_pending'
+ ELSE 'export_pending' END,
+ attempts=0,no_events_attempts=0,exporttool_attempts=0,failed_from_stage=''
+ WHERE `+where)
+ if e!=nil{return 0,e}
+ n,e:=result.RowsAffected();if e!=nil{return 0,e}
+ // Failed pending jobs should be reconsidered immediately, not held behind
+ // a backoff deadline from before a process restart.
+ pendingFilter:="stage IN ('export_pending','gzip_pending','transfer_pending') AND error!=''"
+ if !includeReplicas{pendingFilter+=" AND bucket NOT GLOB 'rb_*'"}
+ if _,e=tx.Exec("DELETE FROM retry_schedule WHERE job_id IN (SELECT id FROM jobs WHERE "+pendingFilter+")");e!=nil{return 0,e}
+ if _,e=tx.Exec("DELETE FROM disk_waits WHERE job_id IN (SELECT id FROM jobs WHERE "+pendingFilter+")");e!=nil{return 0,e}
+ return n,tx.Commit()
 }
 
 func markDiskWait(db *sql.DB,jobID int64,stage string,free,required uint64)error {
