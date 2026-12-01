@@ -99,7 +99,7 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
 // workLoopTracked persists each worker's current bucket for both dashboards.
 // Worker IDs describe Go worker goroutines, not OS threads.
 func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID string,process func(context.Context,Config,Job,string)error){
- db,err:=openState(c.DB);if err!=nil{log.Printf("stage=%s worker=%s database error: %v",stage,workerID,err);return};defer db.Close()
+ db,err:=openRuntimeState(c.DB);if err!=nil{log.Printf("stage=%s worker=%s database error (worker stopped): %v",stage,workerID,err);return};defer db.Close()
  if workerID!=""{
   if err=workerState(db,runID,workerID,stage,"idle","",0,"Waiting for scheduler");err!=nil{log.Printf("stage=%s worker=%s registration failed: %v",stage,workerID,err)}
   defer func(){if e:=unregisterWorker(db,runID,workerID);e!=nil{log.Printf("stage=%s worker=%s unregister failed: %v",stage,workerID,e)}}()
@@ -116,7 +116,13 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
    }
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
-  job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
+  var job Job
+  var claimed bool
+  e:=retrySQLiteBusy(ctx,"claim job",func()error{
+   var claimErr error
+   job,claimed,claimErr=claimAdmissible(ctx,db,c,stage,lastDiskLog)
+   return claimErr
+  })
   if e!=nil{
    log.Printf("stage=%s worker=%s admission failed: %v",stage,workerID,e)
    if workerID!=""{
@@ -138,10 +144,17 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
   }
   log.Printf("stage=%s worker=%s starting bucket=%s",stage,workerID,job.Bucket)
   err=process(ctx,c,job,host)
+  if errors.Is(err,errStatePersistence){
+   log.Printf("FATAL stage=%s worker=%s bucket=%s state persistence error; stopping worker: %v",stage,workerID,job.Bucket,err)
+   return
+  }
   if err!=nil{
    log.Printf("stage=%s worker=%s failed bucket=%s elapsed=%s: %v",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond),err)
    job.Error=err.Error()
-   if e:=recordClassifiedFailure(db,job.ID,running,pending,job,c.MaxExporterRetries,stage=="export"&&errors.Is(err,errExportNoEvents),stage=="export"&&errors.Is(err,errExportToolFailure));e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
+   if e:=recordClassifiedFailureContext(ctx,db,job.ID,running,pending,job,c.MaxExporterRetries,stage=="export"&&errors.Is(err,errExportNoEvents),stage=="export"&&errors.Is(err,errExportToolFailure));e!=nil{
+    log.Printf("FATAL stage=%s worker=%s bucket=%s failed to persist retry decision; stopping worker: %v",stage,workerID,job.Bucket,e)
+    return
+   }
   }else{
    log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
@@ -162,7 +175,7 @@ func relativeFile(host string,j Job,gz bool)string{
 // only after a nonempty staged result is published. Exporttool syntax is not yet
 // verified against a live Splunk Enterprise installation.
 func doExport(ctx context.Context,c Config,j Job,host string)error{
- db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ db,e:=openRuntimeState(c.DB);if e!=nil{return e};defer db.Close()
  final:=filepath.Join(c.Stage,relativeFile(host,j,false))
  if e=os.MkdirAll(filepath.Dir(final),0750);e!=nil{return e}
  tmp:=final+".part"
@@ -193,33 +206,36 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  }
  j.CSV=final;j.BytesCSV=st.Size();j.Error=""
  next:="transfer_pending";if c.Gzip{next="gzip_pending"}
- return transition(db,j.ID,"export_running",next,j)
+ return transitionContext(ctx,db,j.ID,"export_running",next,j)
 }
 // doGzip compresses and validates the staged CSV, commits its next stage,
 // then optionally deletes the uncompressed staging artifact.
 func doGzip(ctx context.Context,c Config,j Job,host string)error{
- db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ db,e:=openRuntimeState(c.DB);if e!=nil{return e};defer db.Close()
  if j.CSV==""{return fmt.Errorf("missing staged CSV location")}
  output,n,e:=compressCSV(j.CSV);if e!=nil{return e}
  if e=verifyGzip(output);e!=nil{return fmt.Errorf("gzip validation: %w",e)}
  if ctx.Err()!=nil{return ctx.Err()}
  j.Final=output;j.BytesFinal=n;j.Error=""
- if e=transition(db,j.ID,"gzip_running","transfer_pending",j);e!=nil{return e}
+ if e=transitionContext(ctx,db,j.ID,"gzip_running","transfer_pending",j);e!=nil{return e}
  if !c.KeepUncompressedAfterGzip{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
  return nil
 }
 // doTransfer delivers a staged CSV or gzip artifact via local/NFS copy, SCP, or
 // SFTP; after successful delivery it commits completion in SQLite.
 func doTransfer(ctx context.Context,c Config,j Job,host string)error{
- db,e:=openState(c.DB);if e!=nil{return e};defer db.Close()
+ db,e:=openRuntimeState(c.DB);if e!=nil{return e};defer db.Close()
  source:=j.CSV
  if c.Gzip{source=j.Final}
  if source==""{return fmt.Errorf("missing transfer artifact")}
  // Record the beginning of this attempt. Completed transfers include
  // their wall-clock duration even when multiple workers run concurrently.
- if _,e=db.ExecContext(ctx,`INSERT INTO transfer_timings(job_id,started_unix_ns,completed_unix_ns,bytes)
+ if e=retrySQLiteBusy(ctx,"start transfer timing",func()error{
+  _,writeErr:=db.ExecContext(ctx,`INSERT INTO transfer_timings(job_id,started_unix_ns,completed_unix_ns,bytes)
  VALUES(?,?,NULL,NULL) ON CONFLICT(job_id) DO UPDATE SET
- started_unix_ns=excluded.started_unix_ns,completed_unix_ns=NULL,bytes=NULL`,j.ID,time.Now().UnixNano());e!=nil{return e}
+ started_unix_ns=excluded.started_unix_ns,completed_unix_ns=NULL,bytes=NULL`,j.ID,time.Now().UnixNano())
+  return writeErr
+ });e!=nil{return persistenceError("start transfer timing",e)}
  rel:=relativeFile(host,j,c.Gzip)
  if c.Protocol=="local"||c.Protocol=="nfs"{
   if c.Protocol=="nfs"{if e=requireNFSMount(c.Destination);e!=nil{return e}}
