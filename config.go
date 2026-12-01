@@ -47,6 +47,7 @@ type Config struct {
  DashboardPort int
  Fresh bool
  Sample bool
+ SampleLocalOnly bool
  ExportTool string
 }
 
@@ -75,7 +76,7 @@ func loadConfig(args []string) (Config,error) {
   for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"discovery_seconds",&c.DiscoverySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
   for _,x:=range []struct{k string;p *float64}{{"min_free_gb",&c.MinFreeGB},{"export_space_multiplier",&c.Multiplier}} {if e:=readFloat(x.k,x.p);e!=nil{return c,e}}
   if ds:=cfg.Section("disk");ds.HasKey("export_space_multiplier"){v,e:=ds.Key("export_space_multiplier").Float64();if e!=nil{return c,e};c.Multiplier=v}
-  for _,x:=range []struct{k string;p *bool}{{"include_warm",&c.IncludeWarm},{"include_replicas",&c.IncludeReplicas},{"gzip",&c.Gzip},{"keep_csv",&c.KeepCSV},{"keep_final",&c.KeepFinal},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
+  for _,x:=range []struct{k string;p *bool}{{"include_warm",&c.IncludeWarm},{"include_replicas",&c.IncludeReplicas},{"gzip",&c.Gzip},{"keep_csv",&c.KeepCSV},{"keep_final",&c.KeepFinal},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample},{"sample_local_only",&c.SampleLocalOnly}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
  }
  fs:=flag.NewFlagSet("splunkexport",flag.ContinueOnError)
  _=fs.String("config",configPath,"INI configuration file")
@@ -108,7 +109,8 @@ func loadConfig(args []string) (Config,error) {
  fs.StringVar(&c.DashboardBind,"dashboard-bind",c.DashboardBind,"dashboard listen address")
  fs.IntVar(&c.DashboardPort,"dashboard-port",c.DashboardPort,"dashboard HTTP port")
  fs.BoolVar(&c.Fresh,"fresh",c.Fresh,"reset SQLite state; preserve output files")
- fs.BoolVar(&c.Sample,"sample",c.Sample,"create sample CSV (no migration)")
+ fs.BoolVar(&c.Sample,"sample",c.Sample,"sample CSV and validate configured delivery without migration state")
+ fs.BoolVar(&c.SampleLocalOnly,"sample-local-only",c.SampleLocalOnly,"stage sample locally without delivery (implies --sample)")
  fs.StringVar(&c.ExportTool,"exporttool",c.ExportTool,"explicit exporttool executable for testing")
  if e:=fs.Parse(args);e!=nil{return c,e}
  if c.ExportWorkers<1||c.GzipWorkers<1||c.TransferWorkers<1{return c,errors.New("worker counts must be positive")}
@@ -116,6 +118,7 @@ func loadConfig(args []string) (Config,error) {
  if math.IsNaN(c.MinFreeGB)||math.IsInf(c.MinFreeGB,0)||c.MinFreeGB<0{return c,errors.New("minimum free space must be nonnegative")}
  if c.RetrySeconds<1{return c,errors.New("retry seconds must be positive")}
  if c.DiscoverySeconds<0{return c,errors.New("discovery seconds must be nonnegative")}
+ if c.SampleLocalOnly{c.Sample=true}
  if c.Fresh&&c.Sample{return c,errors.New("fresh and sample must not be combined")}
  c.Protocol=strings.ToLower(c.Protocol)
  if c.Protocol!="local"&&c.Protocol!="nfs"&&c.Protocol!="scp"&&c.Protocol!="sftp"{return c,errors.New("protocol must be local, nfs, scp, or sftp")}
