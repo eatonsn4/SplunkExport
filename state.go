@@ -10,7 +10,7 @@ func openState(path string)(*sql.DB,error){
  db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
  db.SetMaxOpenConns(1)
  for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=5000",
- "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '')",
+ "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,no_events_attempts INTEGER NOT NULL DEFAULT 0,error TEXT DEFAULT '')",
  "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)",
  "CREATE UNIQUE INDEX IF NOT EXISTS jobs_identity ON jobs(idx,bucket)",
  "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
@@ -34,6 +34,21 @@ func openState(path string)(*sql.DB,error){
  if e!=nil{db.Close();return nil,e}
  if !hasMode{
   if _,e=db.Exec("ALTER TABLE delivery_integrity ADD COLUMN verification_mode TEXT NOT NULL DEFAULT 'sha256'");e!=nil{db.Close();return nil,e}
+ }
+ // Preserve existing SQLite inventories while tracking consecutive/observed no-events failures.
+ jobColumns,e:=db.Query("PRAGMA table_info(jobs)")
+ if e!=nil{db.Close();return nil,e}
+ hasNoEvents:=false
+ for jobColumns.Next(){
+  var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
+  if e=jobColumns.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
+  if name=="no_events_attempts"{hasNoEvents=true}
+ }
+ if e==nil{e=jobColumns.Err()}
+ jobColumns.Close()
+ if e!=nil{db.Close();return nil,e}
+ if !hasNoEvents{
+  if _,e=db.Exec("ALTER TABLE jobs ADD COLUMN no_events_attempts INTEGER NOT NULL DEFAULT 0");e!=nil{db.Close();return nil,e}
  }
  // Older worker tables predate the optional idle-reason column.
  workerColumns,e:=db.Query("PRAGMA table_info(worker_activity)")
@@ -82,19 +97,53 @@ func retryDelay(attempt int)time.Duration{
  if d>time.Hour{d=time.Hour}
  return d
 }
-// recordFailure atomically returns a failed job to pending, increments its
-// attempt counter, and persists its next eligible retry deadline.
+// recordFailure is retained for existing stage-handler tests. Production
+// workers use recordClassifiedFailure to enforce bounded retry policies.
 func recordFailure(db *sql.DB,id int64,from,to string,j Job)error{
+ return recordClassifiedFailure(db,id,from,to,j,defaults().MaxExporterRetries,false)
+}
+
+const (
+ stageSkippedReplica="skipped_nonsearchable_replica"
+ stageSkippedNoEvents="skipped_no_events_in_bucket"
+ stageFailedReview="failed_needs_review"
+)
+
+func terminalStage(stage string)bool{
+ return stage=="done"||stage==stageSkippedReplica||stage==stageSkippedNoEvents||stage==stageFailedReview
+}
+
+// recordClassifiedFailure makes the retry/terminal decision in one transaction.
+// noEvents is determined from exporttool's diagnostic output, never exit code.
+// No-events has at most one scheduled retry, even across process restarts.
+// Other failures get MaxExporterRetries additional tries beyond their first
+// attempt, irrespective of whether the job was in export/gzip/transfer.
+func recordClassifiedFailure(db *sql.DB,id int64,from,to string,j Job,maxRetries int,noEvents bool)error{
  tx,e:=db.Begin();if e!=nil{return e};defer tx.Rollback()
- r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=attempts+1 WHERE id=? AND stage=?",to,j.Error,id,from)
+ var previousFailures,previousNoEvents int
+ if e=tx.QueryRow("SELECT attempts,no_events_attempts FROM jobs WHERE id=? AND stage=?",id,from).Scan(&previousFailures,&previousNoEvents);e!=nil{return e}
+ attempts:=previousFailures+1
+ noEventsAttempts:=previousNoEvents
+ if noEvents{noEventsAttempts++}
+ target:=to
+ if noEvents&&noEventsAttempts>=2{
+  target=stageSkippedNoEvents
+  if len(j.Bucket)>=3&&j.Bucket[:3]=="rb_"{target=stageSkippedReplica}
+ }else if !noEvents&&previousFailures>=maxRetries{
+  target=stageFailedReview
+ }
+ r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,id,from)
  if e!=nil{return e}
  n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
- var attempts int
- if e=tx.QueryRow("SELECT attempts FROM jobs WHERE id=?",id).Scan(&attempts);e!=nil{return e}
- next:=time.Now().Add(retryDelay(attempts)).Unix()
- if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)
- ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
+ if terminalStage(target){
+  if _,e=tx.Exec("DELETE FROM retry_schedule WHERE job_id=?",id);e!=nil{return e}
+  if _,e=tx.Exec("DELETE FROM disk_waits WHERE job_id=?",id);e!=nil{return e}
+ }else{
+  next:=time.Now().Add(retryDelay(attempts)).Unix()
+  if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)
+  ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
+ }
  return tx.Commit()
 }
 
@@ -111,6 +160,6 @@ func clearDiskWait(db *sql.DB,jobID int64)error {
 
 func unfinishedJobs(db *sql.DB)(bool,error){
  var exists int
- err:=db.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE stage!='done' LIMIT 1)").Scan(&exists)
+ err:=db.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE stage NOT IN ('done','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') LIMIT 1)").Scan(&exists)
  return exists!=0,err
 }
