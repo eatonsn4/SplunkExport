@@ -158,12 +158,12 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
   }else{
    log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
+  // The failed bucket's retry deadline is persisted in SQLite. That
+  // bucket is deferred, not its worker: immediately claim the next eligible
+  // job. Only the no-eligible-job path above waits for c.interval().
   if workerID!=""{
-   reason:="Checking for next job"
-   if err!=nil{reason="Backoff after job failure"}
-   if e=workerState(db,runID,workerID,stage,"idle","",0,reason);e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
+   if e=workerState(db,runID,workerID,stage,"idle","",0,"Checking for next job");e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
   }
-  if err!=nil{select{case <-ctx.Done():return;case <-time.After(c.interval()):}}
  }
 }
 
