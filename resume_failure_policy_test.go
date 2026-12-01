@@ -131,3 +131,70 @@ func TestCommandErrorSentinelDistinctFromNoEvents(t *testing.T){
  b.WriteString(errExportToolFailure.Error())
  if !strings.Contains(b.String(),"exporttool"){t.Fatal("invalid marker")}
 }
+
+func TestResumeFlagOnlyControlsNoEvents(t *testing.T){
+ for _,allowNoEvents:=range []bool{false,true}{
+  t.Run(map[bool]string{false:"no_events_disabled",true:"no_events_enabled"}[allowNoEvents],func(t *testing.T){
+   db:=testPolicyDB(t)
+   ordinary:=testPolicyJob(t,db,"db_ordinary_terminal")
+   noEvents:=testPolicyJob(t,db,"db_no_events_terminal")
+   replica:=testPolicyJob(t,db,"rb_no_events_terminal")
+   delivered:=testPolicyJob(t,db,"db_delivered")
+   for _,x:=range []struct{j Job;stage,errText string}{
+    {ordinary,stageFailedReview,"exporttool permission denied"},
+    {noEvents,stageSkippedNoEvents,"exporttool reported no events"},
+    {replica,stageSkippedReplica,"exporttool reported no events"},
+    {delivered,"done",""},
+   }{
+    if _,err:=db.Exec("UPDATE jobs SET stage=?,error=?,attempts=3 WHERE id=?",x.stage,x.errText,x.j.ID);err!=nil{t.Fatal(err)}
+   }
+   n,err:=recheckFailuresOnResume(db,true,allowNoEvents);if err!=nil{t.Fatal(err)}
+   wantCount:=int64(1);if allowNoEvents{wantCount=3}
+   if n!=wantCount{t.Fatalf("requeued %d, expected %d",n,wantCount)}
+   checkPolicyStage(t,db,ordinary.ID,"export_pending",0,0)
+   expectedNoEvents,expectedReplica:=stageSkippedNoEvents,stageSkippedReplica
+   if allowNoEvents{expectedNoEvents="export_pending";expectedReplica="export_pending"}
+   var stage string
+   for _,item:=range []struct{id int64;expected string}{{noEvents.ID,expectedNoEvents},{replica.ID,expectedReplica},{delivered.ID,"done"}}{
+    if err:=db.QueryRow("SELECT stage FROM jobs WHERE id=?",item.id).Scan(&stage);err!=nil{t.Fatal(err)}
+    if stage!=item.expected{t.Fatalf("job %d stage %s, expected %s",item.id,stage,item.expected)}
+   }
+  })
+ }
+}
+
+func TestResumeAlwaysClearsOrdinaryPendingFailures(t *testing.T){
+ for _,allowNoEvents:=range []bool{false,true}{
+  t.Run(map[bool]string{false:"disabled",true:"enabled"}[allowNoEvents],func(t *testing.T){
+   db:=testPolicyDB(t)
+   ordinary:=testPolicyJob(t,db,"db_ordinary_pending")
+   noEvents:=testPolicyJob(t,db,"db_noevents_pending")
+   for _,x:=range []struct{j Job;errText string}{
+    {ordinary,"exporttool returned permission denied"},
+    {noEvents,"exporttool reported no events"},
+   }{
+    if _,err:=db.Exec("UPDATE jobs SET error=?,attempts=1 WHERE id=?",x.errText,x.j.ID);err!=nil{t.Fatal(err)}
+    if _,err:=db.Exec("INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)",x.j.ID,time.Now().Add(time.Hour).Unix());err!=nil{t.Fatal(err)}
+   }
+   if _,err:=recheckFailuresOnResume(db,true,allowNoEvents);err!=nil{t.Fatal(err)}
+   for _,x:=range []struct{id int64;expected int}{{ordinary.ID,0},{noEvents.ID,map[bool]int{false:1,true:0}[allowNoEvents]}}{
+    var n int
+    if err:=db.QueryRow("SELECT COUNT(*) FROM retry_schedule WHERE job_id=?",x.id).Scan(&n);err!=nil{t.Fatal(err)}
+    if n!=x.expected{t.Fatalf("job %d retry rows=%d, expected %d",x.id,n,x.expected)}
+   }
+  })
+ }
+}
+
+func TestDisabledNoEventsRecheckHonorsReplicaSafety(t *testing.T){
+ db:=testPolicyDB(t)
+ replica:=testPolicyJob(t,db,"rb_noevents")
+ ordinary:=testPolicyJob(t,db,"db_ordinary")
+ if _,err:=db.Exec("UPDATE jobs SET stage=?,error='no events' WHERE id=?",stageSkippedReplica,replica.ID);err!=nil{t.Fatal(err)}
+ if _,err:=db.Exec("UPDATE jobs SET stage=?,error='permission denied' WHERE id=?",stageFailedReview,ordinary.ID);err!=nil{t.Fatal(err)}
+ n,err:=recheckFailuresOnResume(db,false,false);if err!=nil{t.Fatal(err)}
+ if n!=1{t.Fatalf("rechecked %d, wanted 1",n)}
+ var stage string
+ if err:=db.QueryRow("SELECT stage FROM jobs WHERE id=?",replica.ID).Scan(&stage);err!=nil{t.Fatal(err)}
+ if stage!=stageSkippedReplica{t.Fatalf("replica modified: %s",stage)}
+}
