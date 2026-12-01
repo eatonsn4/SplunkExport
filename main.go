@@ -15,6 +15,7 @@ import (
 )
 
 var errExportNoEvents = errors.New("exporttool reported no events")
+var errExportToolFailure = errors.New("exporttool command failed")
 
 func main() {
  if err:=run();err!=nil{log.Fatal(err)}
@@ -46,6 +47,11 @@ func run()error {
  }
  db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
  if err=resetRunning(db);err!=nil{return err}
+ if c.RecheckFailuresOnResume{
+  reopened,recheckErr:=recheckFailuresOnResume(db,c.IncludeReplicas)
+  if recheckErr!=nil{return fmt.Errorf("recheck failures on resume: %w",recheckErr)}
+  if reopened>0{log.Printf("resume: requeued %d previously terminal failure/skip buckets",reopened)}
+ }
  // A new default must not silently resume replica jobs queued by an older
  // binary; require an explicit review before proceeding.
  if !c.IncludeReplicas {
@@ -135,7 +141,7 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
   if err!=nil{
    log.Printf("stage=%s worker=%s failed bucket=%s elapsed=%s: %v",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond),err)
    job.Error=err.Error()
-   if e:=recordClassifiedFailure(db,job.ID,running,pending,job,c.MaxExporterRetries,stage=="export"&&errors.Is(err,errExportNoEvents));e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
+   if e:=recordClassifiedFailure(db,job.ID,running,pending,job,c.MaxExporterRetries,stage=="export"&&errors.Is(err,errExportNoEvents),stage=="export"&&errors.Is(err,errExportToolFailure));e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
   }else{
    log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
@@ -168,10 +174,10 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  out,e:=cmd.CombinedOutput()
  // Exporttool's message, not a particular exit code, identifies no-events.
  if strings.Contains(strings.ToLower(string(out)),"no events"){
-  if e!=nil{return fmt.Errorf("%w: exporttool error: %v: %s",errExportNoEvents,e,strings.TrimSpace(string(out)))}
-  return fmt.Errorf("%w: exporttool output: %s",errExportNoEvents,strings.TrimSpace(string(out)))
+  if e!=nil{return fmt.Errorf("%w: %w: exit %v: %s",errExportToolFailure,errExportNoEvents,e,strings.TrimSpace(string(out)))}
+  return fmt.Errorf("%w: %w: output: %s",errExportToolFailure,errExportNoEvents,strings.TrimSpace(string(out)))
  }
- if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
+ if e!=nil{return fmt.Errorf("%w: %v: %s",errExportToolFailure,e,strings.TrimSpace(string(out)))}
  st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
  if _,statErr:=os.Stat(final);statErr==nil{
   if c.Fresh{return fmt.Errorf("fresh run staged CSV already exists: %s",final)}
