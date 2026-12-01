@@ -162,10 +162,14 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   target:=filepath.Join(c.Destination,rel)
   var guard func()error
   if c.Protocol=="nfs"{guard=func()error{return requireNFSMount(c.Destination)}}
-  proof,copyErr:=copyVerifiedWithResult(ctx,source,target,guard)
+  var proof verifiedCopyResult
+  var copyErr error
+  if c.VerificationMode=="size"{proof,copyErr=copySizeWithResult(ctx,source,target,guard)
+  }else{proof,copyErr=copyVerifiedWithResult(ctx,source,target,guard)}
   if copyErr!=nil{
-   // Crash-recovery reconciliation is deliberately more expensive: a
-   // preexisting destination must pass full source/destination hashing.
+   // A preexisting final is potentially from a crashed earlier run. Recheck
+   // it by full SHA-256 even if the configured normal mode is size: a
+   // matching byte count alone cannot prove it is the right prior file.
    if c.Fresh||!errors.Is(copyErr,errDestinationExists){return copyErr}
    if guard!=nil{if checkErr:=guard();checkErr!=nil{return checkErr}}
    if e=completeVerifiedDelivery(ctx,db,j,source,target,guard);e!=nil{return e}
