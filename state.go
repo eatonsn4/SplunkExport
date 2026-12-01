@@ -10,7 +10,7 @@ func openState(path string)(*sql.DB,error){
  db,e:=sql.Open("sqlite",path);if e!=nil{return nil,e}
  db.SetMaxOpenConns(1)
  for _,q:=range []string{"PRAGMA journal_mode=WAL","PRAGMA busy_timeout=5000",
- "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,no_events_attempts INTEGER NOT NULL DEFAULT 0,exporttool_attempts INTEGER NOT NULL DEFAULT 0,failed_from_stage TEXT NOT NULL DEFAULT '',error TEXT DEFAULT '')",
+ "CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,no_events_attempts INTEGER NOT NULL DEFAULT 0,exporttool_attempts INTEGER NOT NULL DEFAULT 0,failed_from_stage TEXT NOT NULL DEFAULT '',last_failure_unix INTEGER NOT NULL DEFAULT 0,error TEXT DEFAULT '')",
  "CREATE INDEX IF NOT EXISTS jobs_stage_size ON jobs(stage,source_size)",
  "CREATE UNIQUE INDEX IF NOT EXISTS jobs_identity ON jobs(idx,bucket)",
  "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
@@ -19,23 +19,6 @@ func openState(path string)(*sql.DB,error){
  "CREATE TABLE IF NOT EXISTS transfer_timings(job_id INTEGER PRIMARY KEY, started_unix_ns INTEGER NOT NULL, completed_unix_ns INTEGER, bytes INTEGER)",
  "CREATE TABLE IF NOT EXISTS worker_runtime(id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT NOT NULL, heartbeat_unix_ns INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS worker_activity(run_id TEXT NOT NULL, worker_id TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, bucket TEXT NOT NULL DEFAULT '', started_unix_ns INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(run_id,worker_id))"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
- // Per-job retry age is a hard safety floor even in retry-only drain mode.
- // Old pending retries get a conservative 60-second floor after upgrade.
- retryColumns,e:=db.Query("PRAGMA table_info(retry_schedule)")
- if e!=nil{db.Close();return nil,e}
- hasLastAttempt:=false
- for retryColumns.Next(){
-  var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
-  if e=retryColumns.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
-  if name=="last_attempt_unix"{hasLastAttempt=true}
- }
- if e==nil{e=retryColumns.Err()}
- retryColumns.Close()
- if e!=nil{db.Close();return nil,e}
- if !hasLastAttempt{
-  if _,e=db.Exec("ALTER TABLE retry_schedule ADD COLUMN last_attempt_unix INTEGER NOT NULL DEFAULT 0");e!=nil{db.Close();return nil,e}
-  if _,e=db.Exec("UPDATE retry_schedule SET last_attempt_unix=? WHERE last_attempt_unix=0",time.Now().Unix());e!=nil{db.Close();return nil,e}
- }
  // Existing installations have a delivery_integrity table without a mode
  // column. Add it in place and preserve all historic SHA-256 audit records.
  rows,e:=db.Query("PRAGMA table_info(delivery_integrity)")
@@ -76,6 +59,7 @@ func openState(path string)(*sql.DB,error){
  for _,column:=range []struct{name,definition string}{
   {"exporttool_attempts","INTEGER NOT NULL DEFAULT 0"},
   {"failed_from_stage","TEXT NOT NULL DEFAULT ''"},
+  {"last_failure_unix","INTEGER NOT NULL DEFAULT 0"},
  }{
   rows,e:=db.Query("PRAGMA table_info(jobs)");if e!=nil{db.Close();return nil,e}
   found:=false
@@ -89,6 +73,11 @@ func openState(path string)(*sql.DB,error){
   if e!=nil{db.Close();return nil,e}
   if !found{
    if _,e=db.Exec("ALTER TABLE jobs ADD COLUMN "+column.name+" "+column.definition);e!=nil{db.Close();return nil,e}
+   if column.name=="last_failure_unix"{
+    // Legacy attempts have no reliable recorded time. Require at least
+    // one minute from upgrade rather than accidentally retrying too soon.
+    if _,e=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE attempts>0",time.Now().Unix());e!=nil{db.Close();return nil,e}
+   }
    if column.name=="exporttool_attempts"{
     // Legacy total attempts are best-effort evidence only when the latest
     // failure was from exporttool; older inventories lack per-command counts.
@@ -199,7 +188,7 @@ func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from
   target=stageFailedReview
   failedFrom=from
  }
- r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=?,exporttool_attempts=?,failed_from_stage=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,toolAttempts,failedFrom,id,from)
+ r,e:=tx.Exec("UPDATE jobs SET stage=?,error=?,attempts=?,no_events_attempts=?,exporttool_attempts=?,failed_from_stage=?,last_failure_unix=? WHERE id=? AND stage=?",target,j.Error,attempts,noEventsAttempts,toolAttempts,failedFrom,time.Now().Unix(),id,from)
  if e!=nil{return e}
  n,e:=r.RowsAffected();if e!=nil{return e}
  if n!=1{return fmt.Errorf("failure transition rejected %d",id)}
@@ -211,8 +200,8 @@ func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from
   delay:=retryDelay(attempts)
   if delay<minimumRetryInterval{delay=minimumRetryInterval}
   next:=now.Add(delay).Unix()
-  if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix,last_attempt_unix) VALUES(?,?,?)
-  ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix,last_attempt_unix=excluded.last_attempt_unix`,id,next,now.Unix());e!=nil{return e}
+  if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)
+  ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
  }
  return tx.Commit()
  })
