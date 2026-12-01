@@ -146,7 +146,7 @@ func doGzip(ctx context.Context,c Config,j Job,host string)error{
  if ctx.Err()!=nil{return ctx.Err()}
  j.Final=output;j.BytesFinal=n;j.Error=""
  if e=transition(db,j.ID,"gzip_running","transfer_pending",j);e!=nil{return e}
- if !c.KeepCSV{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
+ if !c.KeepUncompressedAfterGzip{if e=os.Remove(j.CSV);e!=nil{log.Printf("cleanup CSV %s: %v",j.CSV,e)}}
  return nil
 }
 // doTransfer delivers a staged CSV or gzip artifact via local/NFS copy, SCP, or
@@ -182,6 +182,6 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   j.Error=""
   if e=transition(db,j.ID,"transfer_running","done",j);e!=nil{return e}
  }
- if c.Protocol!="local"&&!c.KeepFinal{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
+ if c.Protocol!="local"&&!c.KeepStagedFile{if e=os.Remove(source);e!=nil{log.Printf("cleanup staged output: %v",e)}}
  return nil
 }
