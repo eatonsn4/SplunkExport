@@ -18,7 +18,7 @@ func openState(path string)(*sql.DB,error){
  "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
  "CREATE TABLE IF NOT EXISTS transfer_timings(job_id INTEGER PRIMARY KEY, started_unix_ns INTEGER NOT NULL, completed_unix_ns INTEGER, bytes INTEGER)",
  "CREATE TABLE IF NOT EXISTS worker_runtime(id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT NOT NULL, heartbeat_unix_ns INTEGER NOT NULL)",
- "CREATE TABLE IF NOT EXISTS worker_activity(run_id TEXT NOT NULL, worker_id TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, bucket TEXT NOT NULL DEFAULT '', started_unix_ns INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,worker_id))"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ "CREATE TABLE IF NOT EXISTS worker_activity(run_id TEXT NOT NULL, worker_id TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, bucket TEXT NOT NULL DEFAULT '', started_unix_ns INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(run_id,worker_id))"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
  // Existing installations have a delivery_integrity table without a mode
  // column. Add it in place and preserve all historic SHA-256 audit records.
  rows,e:=db.Query("PRAGMA table_info(delivery_integrity)")
@@ -34,6 +34,21 @@ func openState(path string)(*sql.DB,error){
  if e!=nil{db.Close();return nil,e}
  if !hasMode{
   if _,e=db.Exec("ALTER TABLE delivery_integrity ADD COLUMN verification_mode TEXT NOT NULL DEFAULT 'sha256'");e!=nil{db.Close();return nil,e}
+ }
+ // Older worker tables predate the optional idle-reason column.
+ workerColumns,e:=db.Query("PRAGMA table_info(worker_activity)")
+ if e!=nil{db.Close();return nil,e}
+ hasReason:=false
+ for workerColumns.Next(){
+  var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
+  if e=workerColumns.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
+  if name=="reason"{hasReason=true}
+ }
+ if e==nil{e=workerColumns.Err()}
+ workerColumns.Close()
+ if e!=nil{db.Close();return nil,e}
+ if !hasReason{
+  if _,e=db.Exec("ALTER TABLE worker_activity ADD COLUMN reason TEXT NOT NULL DEFAULT ''");e!=nil{db.Close();return nil,e}
  }
  return db,nil
 }
