@@ -40,9 +40,9 @@ func printCLIStatusWithConfig(c Config,w io.Writer)error{
  for _,group:=range d.WorkerSummary{
   fmt.Fprintf(w,"  %-10s configured=%d running=%d idle=%d\n",group.Stage,group.Configured,group.Running,group.Idle)
  }
- fmt.Fprintln(w,"  Worker ID        State       Elapsed     Current bucket")
+ fmt.Fprintln(w,"  Worker ID        State       Elapsed     Current bucket / idle reason")
  for _,worker:=range d.Workers{
-  fmt.Fprintf(w,"  %-16s %-11s %6ds     %s\n",worker.ID,worker.Status,worker.RunningSeconds,worker.Bucket)
+  fmt.Fprintf(w,"  %-16s %-11s %6ds     %s\n",worker.ID,worker.Status,worker.RunningSeconds,worker.Bucket+worker.Reason)
  }
  fmt.Fprintln(w,"\nStage breakdown:")
  for _,m:=range d.Stages{
