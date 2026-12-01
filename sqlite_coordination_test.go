@@ -42,6 +42,7 @@ func TestTransitionWaitsForConcurrentSQLiteWriter(t *testing.T){
  if stage!="export_pending"{t.Fatalf("premature state update %s",stage)}
  if _,err=blocker.ExecContext(context.Background(),"ROLLBACK");err!=nil{t.Fatal(err)}
  released=true
+ if err=blocker.Close();err!=nil{t.Fatal(err)}
  select{
  case err=<-done:if err!=nil{t.Fatalf("transition did not recover: %v",err)}
  case <-ctx.Done():t.Fatalf("timed out waiting for SQLite transition")
@@ -76,6 +77,7 @@ func TestFailurePersistenceWaitsForLockAndCommits(t *testing.T){
  }
  if _,err=blocker.ExecContext(context.Background(),"ROLLBACK");err!=nil{t.Fatal(err)}
  released=true
+ if err=blocker.Close();err!=nil{t.Fatal(err)}
  select{
  case err=<-done:if err!=nil{t.Fatalf("failure state not committed: %v",err)}
  case <-ctx.Done():t.Fatal("retry never committed")
