@@ -33,7 +33,7 @@ func run()error {
  }
  db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
  if err=resetRunning(db);err!=nil{return err}
- discovered,err:=discover(ctx,c);if err!=nil{return err}
+ discovered,err:=discoverWithState(ctx,c,db);if err!=nil{return err}
  if c.Sample{return runSample(ctx,c,discovered)}
  if _,err=ingestDiscovery(db,discovered);err!=nil{return err}
  if c.DiscoverySeconds>0{go periodicDiscovery(ctx,c)}
