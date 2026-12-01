@@ -47,11 +47,9 @@ func run()error {
  }
  db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
  if err=resetRunning(db);err!=nil{return err}
- if c.RecheckFailuresOnResume{
-  reopened,recheckErr:=recheckFailuresOnResume(db,c.IncludeReplicas)
-  if recheckErr!=nil{return fmt.Errorf("recheck failures on resume: %w",recheckErr)}
-  if reopened>0{log.Printf("resume: requeued %d previously terminal failure/skip buckets",reopened)}
- }
+ reopened,recheckErr:=recheckFailuresOnResume(db,c.IncludeReplicas,c.RecheckFailuresOnResume)
+ if recheckErr!=nil{return fmt.Errorf("recheck failures on resume: %w",recheckErr)}
+ if reopened>0{log.Printf("resume: requeued %d previously terminal failure/skip buckets",reopened)}
  // A new default must not silently resume replica jobs queued by an older
  // binary; require an explicit review before proceeding.
  if !c.IncludeReplicas {
