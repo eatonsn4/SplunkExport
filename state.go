@@ -211,12 +211,20 @@ func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from
 // ordinary restart. Do not reset a successful delivery or staged artifacts.
 // Reset the per-command retry budget so a new invocation can reassess errors.
 // Preserve the prior diagnostic until the retry actually succeeds.
-func recheckFailuresOnResume(db *sql.DB,includeReplicas bool)(int64,error){
+// recheckFailuresOnResume always reopens ordinary terminal failures and
+// clears old retry waits for pending errors. The optional third argument
+// controls only no-events skips and no-events-related pending retry waits.
+// Replica safety is enforced independently by includeReplicas.
+func recheckFailuresOnResume(db *sql.DB,includeReplicas bool,recheckNoEvents ...bool)(int64,error){
+ checkNoEvents:=true
+ if len(recheckNoEvents)>0{checkNoEvents=recheckNoEvents[0]}
  tx,e:=db.Begin();if e!=nil{return 0,e};defer tx.Rollback()
- where:="stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review')"
+ where:="stage='failed_needs_review'"
+ if checkNoEvents{where+=" OR stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket')"}
+ where="("+where+")"
  if !includeReplicas{where+=" AND bucket NOT GLOB 'rb_*'"}
- // Terminal skips came from exporttool. Generic terminal errors from older
- // versions can be at a later stage; preserve their artifacts and retry there.
+ // Retry from the last known failed stage when possible, retaining staged
+ // artifacts. Completed deliveries are never touched.
  result,e:=tx.Exec(`UPDATE jobs SET stage=CASE
  WHEN stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket') THEN 'export_pending'
  WHEN failed_from_stage='transfer_running' THEN 'transfer_pending'
@@ -228,9 +236,10 @@ func recheckFailuresOnResume(db *sql.DB,includeReplicas bool)(int64,error){
  WHERE `+where)
  if e!=nil{return 0,e}
  n,e:=result.RowsAffected();if e!=nil{return 0,e}
- // Failed pending jobs should be reconsidered immediately, not held behind
- // a backoff deadline from before a process restart.
+ // Ordinary failures should always be reconsidered on restart. A disabled
+ // no-events recheck preserves the scheduled retry for those errors.
  pendingFilter:="stage IN ('export_pending','gzip_pending','transfer_pending') AND error!=''"
+ if !checkNoEvents{pendingFilter+=" AND LOWER(error) NOT LIKE '%no events%'"}
  if !includeReplicas{pendingFilter+=" AND bucket NOT GLOB 'rb_*'"}
  if _,e=tx.Exec("DELETE FROM retry_schedule WHERE job_id IN (SELECT id FROM jobs WHERE "+pendingFilter+")");e!=nil{return 0,e}
  if _,e=tx.Exec("DELETE FROM disk_waits WHERE job_id IN (SELECT id FROM jobs WHERE "+pendingFilter+")");e!=nil{return 0,e}
