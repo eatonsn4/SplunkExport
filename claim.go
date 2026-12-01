@@ -22,6 +22,17 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   remoteFree,probeErr=remoteFreeSpace(c)
   if probeErr!=nil{log.Printf("remote free-space query unavailable (proceeding): %v",probeErr)}else{remoteKnown=true}
  }
+ // Probe the filesystem BEFORE taking SQLite's writer lock. No mount
+ // check or disk syscall belongs inside a database transaction.
+ folder:=c.Destination
+ if stage=="export"||stage=="gzip"{folder=c.Stage}
+ localFree:=uint64(0)
+ if stage!="transfer"||c.Protocol=="local"||c.Protocol=="nfs"{
+  if stage=="transfer"&&c.Protocol=="nfs"{if err:=requireNFSMount(c.Destination);err!=nil{return Job{},false,err}}
+  free,probeErr:=diskFree(folder)
+  if probeErr!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,probeErr)}
+  localFree=free
+ }
  conn,err:=db.Conn(ctx);if err!=nil{return Job{},false,err};defer conn.Close()
  if _,err=conn.ExecContext(ctx,"BEGIN IMMEDIATE");err!=nil{return Job{},false,err}
  committed:=false
@@ -29,19 +40,13 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
  var activeMax int64
  var activeCount int
  if err=conn.QueryRowContext(ctx,"SELECT COALESCE(MAX(source_size),0), COUNT(*) FROM jobs WHERE stage=?",running).Scan(&activeMax,&activeCount);err!=nil{return Job{},false,err}
- workers,multiplier,folder:=c.TransferWorkers,1.0,c.Destination
- if stage=="export"{workers=c.ExportWorkers;multiplier=c.Multiplier;folder=c.Stage}
- if stage=="gzip"{workers=c.GzipWorkers;folder=c.Stage}
+ workers,multiplier:=c.TransferWorkers,1.0
+ if stage=="export"{workers=c.ExportWorkers;multiplier=c.Multiplier}
+ if stage=="gzip"{workers=c.GzipWorkers}
  if activeCount>=workers {
   if _,err=conn.ExecContext(ctx,"COMMIT");err!=nil{return Job{},false,err}
   committed=true
   return Job{},false,nil
- }
- localFree:=uint64(0)
- if stage!="transfer"||c.Protocol=="local"||c.Protocol=="nfs"{
-  if stage=="transfer"&&c.Protocol=="nfs"{if err=requireNFSMount(c.Destination);err!=nil{return Job{},false,err}}
-  localFree,err=diskFree(folder)
-  if err!=nil{return Job{},false,fmt.Errorf("disk query %s: %w",folder,err)}
  }
  // Keyset paging bounds allocations even with millions of pending buckets.
  // SQL rows are fully closed before any write to avoid SQLite cursor locks.
