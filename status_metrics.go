@@ -25,6 +25,12 @@ func collectStatus(db *sql.DB,c Config,now time.Time)(dashboardData,error){
  }
  if err=rows.Err();err!=nil{rows.Close();return d,err}
  rows.Close()
+ // Terminal reason codes always appear, including a zero count.
+ for _,code:=range []string{stageSkippedReplica,stageSkippedNoEvents,stageFailedReview}{
+  present:=false
+  for _,m:=range d.Stages{if m.Name==code{present=true;d.FailureCodes=append(d.FailureCodes,m);break}}
+  if !present{m:=stageMetric{Name:code};d.FailureCodes=append(d.FailureCodes,m);d.Stages=append(d.Stages,m)}
+ }
 
  cutoff:=now.Add(-time.Hour).UnixNano()
  var bytes,first,last,count int64
