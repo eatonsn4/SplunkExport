@@ -24,7 +24,7 @@ func run()error {
  statusOnly:=len(args)>0&&args[0]=="status"
  if statusOnly{args=args[1:]}
  c,err:=loadConfig(args);if err!=nil{return err}
- if statusOnly{return printCLIStatus(c.DB,os.Stdout)}
+ if statusOnly{return printCLIStatusWithConfig(c,os.Stdout)}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
  if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
