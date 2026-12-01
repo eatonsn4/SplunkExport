@@ -142,3 +142,31 @@ func TestVerifiedCopyPublicationDoesNotHardLink(t *testing.T){
  dstStat,err:=os.Stat(target);if err!=nil{t.Fatal(err)}
  if os.SameFile(srcStat,dstStat){t.Fatal("destination is not a separate copied file")}
 }
+
+func TestVerifiedCopyRenamesVerifiedPartialWithoutSecondCopy(t *testing.T){
+ src,target,_:=createTransferFixture(t)
+ var partInfo os.FileInfo
+ calls:=0
+ guard:=func()error{
+  calls++
+  if calls==2{
+   var err error
+   partInfo,err=os.Stat(target+".part")
+   return err
+  }
+  return nil
+ }
+ if err:=copyVerified(context.Background(),src,target,guard);err!=nil{t.Fatal(err)}
+ if partInfo==nil{t.Fatal("partial was not observed before publication")}
+ finalInfo,err:=os.Stat(target);if err!=nil{t.Fatal(err)}
+ if !os.SameFile(partInfo,finalInfo){t.Fatal("final is not the verified temporary file renamed in place")}
+ assertTransferred(t,src,target)
+}
+func TestVerifiedCopyExistingTransferLockFailsClosed(t *testing.T){
+ src,target,_:=createTransferFixture(t)
+ if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{t.Fatal(err)}
+ lock:=target+".splunkexport-lock"
+ if err:=os.Mkdir(lock,0700);err!=nil{t.Fatal(err)}
+ if err:=copyVerified(context.Background(),src,target,nil);err==nil||!strings.Contains(err.Error(),"locked"){t.Fatalf("expected lock rejection: %v",err)}
+ if _,err:=os.Stat(target);!errors.Is(err,os.ErrNotExist){t.Fatalf("published despite lock: %v",err)}
+}
