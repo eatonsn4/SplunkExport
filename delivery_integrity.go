@@ -21,6 +21,26 @@ func completeVerifiedDelivery(ctx context.Context, db *sql.DB, job Job, source, 
  expected,err:=hashFileContext(ctx,source);if err!=nil{return fmt.Errorf("final source SHA-256: %w",err)}
  actual,err:=hashFileContext(ctx,target);if err!=nil{return fmt.Errorf("final destination SHA-256: %w",err)}
  if expected!=actual{return fmt.Errorf("final SHA-256 mismatch for %s",target)}
+ proof:=verifiedCopyResult{SHA256:expected,Bytes:src.Size(),SourceInfo:src,FinalInfo:dst}
+ return completeVerifiedDeliveryWithProof(ctx,db,job,source,target,guard,proof)
+}
+
+// completeVerifiedDeliveryWithProof persists the SHA-256 already verified
+// during transfer. Unlike crash recovery, this fast path does not read the
+// entire source or destination a second time.
+func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job, source, target string, guard func()error, proof verifiedCopyResult) error {
+ if err:=ctx.Err();err!=nil{return err}
+ if guard!=nil{if err:=guard();err!=nil{return err}}
+ if proof.SourceInfo==nil||proof.FinalInfo==nil{return fmt.Errorf("missing verified delivery proof")}
+ src,err:=os.Lstat(source);if err!=nil{return err}
+ dst,err:=os.Lstat(target);if err!=nil{return err}
+ if !src.Mode().IsRegular()||!dst.Mode().IsRegular()||
+  !os.SameFile(src,proof.SourceInfo)||!os.SameFile(dst,proof.FinalInfo)||
+  src.Size()!=proof.Bytes||dst.Size()!=proof.Bytes||
+  !src.ModTime().Equal(proof.SourceInfo.ModTime())||
+  !dst.ModTime().Equal(proof.FinalInfo.ModTime()){
+  return fmt.Errorf("verified source/destination identity or metadata changed before completion")
+ }
  if err=ctx.Err();err!=nil{return err}
  if guard!=nil{if err=guard();err!=nil{return err}}
 
@@ -31,8 +51,8 @@ func completeVerifiedDelivery(ctx context.Context, db *sql.DB, job Job, source, 
  if err!=nil{return err}
  n,err:=result.RowsAffected();if err!=nil{return err}
  if n!=1{return fmt.Errorf("verified completion rejected for job %d",job.ID)}
- digest:=hex.EncodeToString(expected[:])
+ digest:=hex.EncodeToString(proof.SHA256[:])
  if len(digest)!=sha256.Size*2{return fmt.Errorf("unexpected SHA-256 encoding")}
- if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes) VALUES(?,?,?)",job.ID,digest,src.Size());err!=nil{return err}
+ if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes) VALUES(?,?,?)",job.ID,digest,proof.Bytes);err!=nil{return err}
  return tx.Commit()
 }
