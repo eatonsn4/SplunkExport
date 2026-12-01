@@ -108,7 +108,7 @@ func TestNoEventsIsBasedOnOutputEvenWhenExitZero(t *testing.T){
  if os.PathSeparator=='\\'{t.Skip("shell script test runs on Unix")}
  root:=t.TempDir()
  script:=filepath.Join(root,"mock-exporttool.sh")
- if err:=os.WriteFile(script,[]byte("#!/bin/sh\\necho 'NO EVENTS'\\nexit 0\\n"),0755);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(script,[]byte("#!/bin/sh\necho 'NO EVENTS'\nexit 0\n"),0755);err!=nil{t.Fatal(err)}
  c:=defaults();c.DB=filepath.Join(root,"state.db");c.Stage=root;c.ExportTool=script
  db,e:=openState(c.DB);if e!=nil{t.Fatal(e)};defer db.Close()
  j:=testPolicyJob(t,db,"db_100_10_1")
