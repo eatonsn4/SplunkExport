@@ -49,7 +49,10 @@ func discoverWithState(ctx context.Context,c Config,db *sql.DB)([]Job,error){
   }
    for _,entry:=range entries{
     if err:=ctx.Err();err!=nil{return nil,err}
-    if !entry.IsDir()||(!strings.HasPrefix(entry.Name(),"db_")&&!strings.HasPrefix(entry.Name(),"rb_")){continue}
+    if !entry.IsDir(){continue}
+    // Replicated copies duplicate event content from originating copies.
+    // Keep rb_* out of the export inventory unless explicitly enabled.
+    if !strings.HasPrefix(entry.Name(),"db_")&&!(c.IncludeReplicas&&strings.HasPrefix(entry.Name(),"rb_")){continue}
     source:=filepath.Join(dir,entry.Name());canonical,e:=filepath.EvalSymlinks(source);if e!=nil{
      if os.IsNotExist(e){continue} // Bucket rolled during discovery.
      return nil,fmt.Errorf("resolve bucket %s: %w",source,e)
