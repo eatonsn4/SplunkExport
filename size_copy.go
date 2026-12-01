@@ -5,7 +5,6 @@ import (
  "errors"
  "fmt"
  "io"
- "log"
  "os"
  "path/filepath"
 )
@@ -20,12 +19,6 @@ func copySizeWithResult(ctx context.Context,source,target string,guard func()err
  if err:=ctx.Err();err!=nil{return proof,err}
  if guard!=nil{if err:=guard();err!=nil{return proof,err}}
  if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{return proof,err}
- lock:=target+".splunkexport-lock"
- if err:=os.Mkdir(lock,0700);err!=nil{
-  if errors.Is(err,os.ErrExist){return proof,fmt.Errorf("destination locked by another transfer: %s",target)}
-  return proof,fmt.Errorf("create transfer lock: %w",err)
- }
- defer func(){if err:=os.Remove(lock);err!=nil{log.Printf("remove transfer lock %s: %v",lock,err)}}()
  if _,err:=os.Lstat(target);err==nil{return proof,fmt.Errorf("%w: %s",errDestinationExists,target)
  }else if !errors.Is(err,os.ErrNotExist){return proof,err}
 
