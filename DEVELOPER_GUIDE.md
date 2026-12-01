@@ -26,7 +26,7 @@ SplunkExport is a Go command-line program run independently on each Splunk index
 
 1. Parse defaults, optional `[main]` INI, and CLI flags (CLI wins); create staging/output and database directories.
 2. Open an indexer-local SQLite database in WAL mode; when resuming, reset leftover `*_running` jobs to the appropriate pending stage.
-3. Discover closed bucket directories. **Only `colddb` is scanned by default**; `--include-warm` or `include_warm=true` additionally scans `db`. Active hot buckets are not selected.
+3. Discover closed bucket directories. **Only `colddb` and originating `db_*` buckets are scanned by default**; `--include-warm` or `include_warm=true` additionally scans `db`. Active hot buckets are not selected.
 4. Insert new jobs in SQLite. Unique logical identity is **`(idx, bucket)`**. A directory move must not create another job.
 5. Start independent export, gzip (if enabled), and transfer worker pools. Each worker repeatedly claims an admitted job and commits its next stage after success.
 6. Unless `discovery_seconds=0`, an independent scanner wakes every 60 seconds by default. Idle workers keep waiting for newly eligible jobs; this is intended to be a long-running process.
@@ -149,3 +149,13 @@ SCP and SFTP remain alternative delivery protocols and are unchanged by NFS mode
 - Splunk bucket journals may be `rawdata/journal.zst` (Zstandard), `rawdata/journal.gz` (gzip), or `rawdata/journal.lz4` (LZ4), depending on the Splunk version and `indexes.conf` `journalCompression` setting. A filename check for `journal.gz` alone is invalid for modern indexes.
 - Sample selection checks these journal filenames and chooses the smallest eligible bucket with a readable nonempty journal. It logs the selected index, bucket and journal path. The regular migration inventory **does not discard** buckets missing a recognizable journal: such conditions require investigation, not a silently successful export.
 - SplunkExport invokes the installed Splunk `cmd exporttool` with the **bucket directory path**. It does not attempt to decompress a journal directly, since journals contain Splunk-specific records and metadata rather than CSV text. Recognition of `.zst` is not proof that the installed `exporttool` successfully exports the bucket: the observed `exit status 12 / no events` remains an open live integration failure requiring a targeted Splunk diagnostic.
+
+## Indexer-cluster replication and migration completeness
+
+**Default: skip `rb_*`**. Within a Splunk indexer cluster, `db_*` represents an originating bucket copy and `rb_*` represents a replicated copy. Exporting both from every peer would duplicate event data. The `include_replicas=false` INI setting / absence of `--include-replicas` is the safe default for a first pass.
+
+**Important: `db_*` is not synonymous with Splunk's current primary searchable copy.** Splunk can elect a replica as searchable primary and may have replicas without a surviving originating `db_*` copy after peer loss or bucket recovery. A `db_*`-only export is **not** proof of complete cluster data coverage. Before accepting an export as complete, inventory unique logical bucket IDs across **all indexer peers**, reconcile origin and replica identities, identify buckets with only surviving `rb_*` copies, and export a single viable copy of each such bucket. No cluster-wide reconciliation service exists in this application yet.
+
+`--include-replicas` is an explicit diagnostic/recovery opt-in. **Do not enable it fleet-wide for the production migration:** current SQLite uniqueness is local to each indexer, and output paths include the hostname, so exports from different peers are not cluster-wide deduplicated. A proper coordinator must canonicalize `db_`/`rb_` names to the same logical bucket ID and record the selected source peer, checksum, and completion status across the cluster. Document original and replicated availability, then use replicas only for missing originating copies.
+
+Changing the flag on an existing SQLite database does not delete or cancel previously queued `rb_*` jobs: the inventory is durable. Before rolling out this protection, stop any ongoing export, inspect existing inventories for queued/running/done replica jobs, and plan safe remediation. Do **not** use `--fresh` casually: it resets local state while retaining delivered artifacts.
