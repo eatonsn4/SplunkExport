@@ -16,6 +16,22 @@ func openState(path string)(*sql.DB,error){
  "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS delivery_integrity(job_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
  "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ // Existing installations have a delivery_integrity table without a mode
+ // column. Add it in place and preserve all historic SHA-256 audit records.
+ rows,e:=db.Query("PRAGMA table_info(delivery_integrity)")
+ if e!=nil{db.Close();return nil,e}
+ hasMode:=false
+ for rows.Next(){
+  var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
+  if e=rows.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
+  if name=="verification_mode"{hasMode=true}
+ }
+ if e==nil{e=rows.Err()}
+ rows.Close()
+ if e!=nil{db.Close();return nil,e}
+ if !hasMode{
+  if _,e=db.Exec("ALTER TABLE delivery_integrity ADD COLUMN verification_mode TEXT NOT NULL DEFAULT 'sha256'");e!=nil{db.Close();return nil,e}
+ }
  return db,nil
 }
 func addJob(db *sql.DB,j Job)error{_,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",j.Index,j.Bucket,j.Source,j.Size);return e}
