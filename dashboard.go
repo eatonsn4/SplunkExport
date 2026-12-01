@@ -15,6 +15,7 @@ type diskPanel struct{ Name,Free,Required,Status string }
 type dashboardData struct{
  Rows []dashboardRow
  Stages []stageMetric
+ FailureCodes []stageMetric
  Throughput throughputMetric
  Workers []workerMetric
  WorkerSummary []workerSummary
@@ -58,6 +59,7 @@ a{color:#87d3ff}th a{color:#e7efff;text-decoration:none}.status{color:#b8e1bd}
 <tbody>{{range .WorkerSummary}}<tr><td>{{.Stage}}</td><td>{{.Configured}}</td><td>{{.Running}}</td><td>{{.Idle}}</td></tr>{{end}}</tbody></table>
 <table><thead><tr><th>Worker ID</th><th>State</th><th>Current bucket</th><th>Elapsed seconds</th><th>Idle reason</th></tr></thead>
 <tbody>{{range .Workers}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.Bucket}}</td><td>{{.RunningSeconds}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody></table></div>
+<h2>Terminal failure codes</h2><div class="card"><table><thead><tr><th>Code</th><th>Buckets</th></tr></thead><tbody>{{range .FailureCodes}}<tr><td>{{.Name}}</td><td>{{.Buckets}}</td></tr>{{end}}</tbody></table><p>Skipped and failed buckets are not counted as delivered. Run <code>splunkexport failuredetail --config ...</code> for the bucket-level report.</p></div>
 <h2>Stage breakdown</h2><div class="card"><table><thead><tr><th>Stage</th><th>Buckets</th><th>Source bytes</th></tr></thead>
 <tbody>{{range .Stages}}<tr><td>{{.Name}}</td><td>{{.Buckets}}</td><td>{{.SourceBytes}}</td></tr>{{end}}</tbody></table></div>
 <h2>Disk admission</h2><div class="grid">{{range .Disks}}
