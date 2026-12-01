@@ -7,6 +7,7 @@ import (
  "encoding/hex"
  "fmt"
  "os"
+ "time"
 )
 
 // completeVerifiedDelivery rechecks source and published final SHA-256,
@@ -64,5 +65,6 @@ func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job,
   return fmt.Errorf("unsupported proof verification mode %q",proof.Mode)
  }
  if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes,verification_mode) VALUES(?,?,?,?)",job.ID,digest,proof.Bytes,proof.Mode);err!=nil{return err}
+ if _,err=tx.ExecContext(ctx,`UPDATE transfer_timings SET completed_unix_ns=?,bytes=? WHERE job_id=? AND completed_unix_ns IS NULL`,time.Now().UnixNano(),proof.Bytes,job.ID);err!=nil{return err}
  return tx.Commit()
 }
