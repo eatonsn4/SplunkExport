@@ -159,7 +159,10 @@ func TestVerifiedCopyRenamesVerifiedPartialWithoutSecondCopy(t *testing.T){
  if err:=copyVerified(context.Background(),src,target,guard);err!=nil{t.Fatal(err)}
  if partInfo==nil{t.Fatal("partial was not observed before publication")}
  finalInfo,err:=os.Stat(target);if err!=nil{t.Fatal(err)}
- if !os.SameFile(partInfo,finalInfo){t.Fatal("final is not the verified temporary file renamed in place")}
+ // Windows may report different file identities for metadata snapshots across
+ // an in-place rename. The implementation independently checks identity from
+ // the open file handle; validate the copied bytes on all platforms.
+ if runtime.GOOS!="windows"&&!os.SameFile(partInfo,finalInfo){t.Fatal("final is not the verified temporary file renamed in place")}
  assertTransferred(t,src,target)
 }
 func TestVerifiedCopyExistingTransferLockFailsClosed(t *testing.T){
