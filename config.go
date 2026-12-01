@@ -26,6 +26,7 @@ type Config struct {
  DB string
  Destination string
  Protocol string
+ VerificationMode string
  RemoteHost string
  RemotePort int
  RemoteUser string
@@ -52,7 +53,7 @@ type Config struct {
 }
 
 func defaults() Config {
- return Config{Splunk:"splunk", Stage:"./staging", DB:"./splunkexport.sqlite", Destination:"./output", Protocol:"local",
+ return Config{Splunk:"splunk", Stage:"./staging", DB:"./splunkexport.sqlite", Destination:"./output", Protocol:"local", VerificationMode:"size",
  RemotePort:22,ExportWorkers:2,GzipWorkers:2,TransferWorkers:2,Multiplier:2.25,MinFreeGB:10,
  RetrySeconds:30,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
 }
@@ -72,7 +73,7 @@ func loadConfig(args []string) (Config,error) {
   readInt:=func(key string,p *int)error{if s.HasKey(key){v,e:=s.Key(key).Int();if e!=nil{return fmt.Errorf("%s: %w",key,e)};*p=v};return nil}
   readFloat:=func(key string,p *float64)error{if s.HasKey(key){v,e:=s.Key(key).Float64();if e!=nil{return fmt.Errorf("%s: %w",key,e)};*p=v};return nil}
   readBool:=func(key string,p *bool)error{if s.HasKey(key){v,e:=s.Key(key).Bool();if e!=nil{return fmt.Errorf("%s: %w",key,e)};*p=v};return nil}
-  for _,x:=range []struct{k string;p *string}{{"splunk",&c.Splunk},{"index_root",&c.IndexRoot},{"indexes",&c.Indexes},{"stage",&c.Stage},{"db",&c.DB},{"destination",&c.Destination},{"protocol",&c.Protocol},{"remote_host",&c.RemoteHost},{"remote_user",&c.RemoteUser},{"remote_password",&c.RemotePassword},{"remote_path",&c.RemotePath},{"known_hosts",&c.KnownHosts},{"dashboard_bind",&c.DashboardBind},{"exporttool",&c.ExportTool}} {readString(x.k,x.p)}
+  for _,x:=range []struct{k string;p *string}{{"splunk",&c.Splunk},{"index_root",&c.IndexRoot},{"indexes",&c.Indexes},{"stage",&c.Stage},{"db",&c.DB},{"destination",&c.Destination},{"protocol",&c.Protocol},{"verification_mode",&c.VerificationMode},{"remote_host",&c.RemoteHost},{"remote_user",&c.RemoteUser},{"remote_password",&c.RemotePassword},{"remote_path",&c.RemotePath},{"known_hosts",&c.KnownHosts},{"dashboard_bind",&c.DashboardBind},{"exporttool",&c.ExportTool}} {readString(x.k,x.p)}
   for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"discovery_seconds",&c.DiscoverySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
   for _,x:=range []struct{k string;p *float64}{{"min_free_gb",&c.MinFreeGB},{"export_space_multiplier",&c.Multiplier}} {if e:=readFloat(x.k,x.p);e!=nil{return c,e}}
   if ds:=cfg.Section("disk");ds.HasKey("export_space_multiplier"){v,e:=ds.Key("export_space_multiplier").Float64();if e!=nil{return c,e};c.Multiplier=v}
@@ -87,6 +88,7 @@ func loadConfig(args []string) (Config,error) {
  fs.StringVar(&c.DB,"db",c.DB,"SQLite state database path")
  fs.StringVar(&c.Destination,"destination",c.Destination,"local output root")
  fs.StringVar(&c.Protocol,"protocol",c.Protocol,"local, nfs, scp or sftp")
+ fs.StringVar(&c.VerificationMode,"verification-mode",c.VerificationMode,"file verification: size (default) or sha256")
  fs.StringVar(&c.RemoteHost,"remote-host",c.RemoteHost,"remote host")
  fs.IntVar(&c.RemotePort,"remote-port",c.RemotePort,"SSH port")
  fs.StringVar(&c.RemoteUser,"remote-user",c.RemoteUser,"SSH username")
@@ -121,6 +123,8 @@ func loadConfig(args []string) (Config,error) {
  if c.SampleLocalOnly{c.Sample=true}
  if c.Fresh&&c.Sample{return c,errors.New("fresh and sample must not be combined")}
  c.Protocol=strings.ToLower(c.Protocol)
+ c.VerificationMode=strings.ToLower(strings.TrimSpace(c.VerificationMode))
+ if c.VerificationMode!="size"&&c.VerificationMode!="sha256"{return c,fmt.Errorf("verification_mode must be size or sha256, got %q",c.VerificationMode)}
  if c.Protocol!="local"&&c.Protocol!="nfs"&&c.Protocol!="scp"&&c.Protocol!="sftp"{return c,errors.New("protocol must be local, nfs, scp, or sftp")}
  if c.Protocol!="local"&&c.Protocol!="nfs"&&(c.RemoteHost==""||c.RemoteUser==""||c.RemotePassword==""||c.RemotePath==""||c.KnownHosts==""){return c,errors.New("remote transfer needs host, username, password, path and known-hosts")}
  if c.DashboardPort<1||c.DashboardPort>65535{return c,errors.New("invalid dashboard port")}
