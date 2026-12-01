@@ -190,3 +190,17 @@ Set `verification_mode = size` (the default) or `verification_mode = sha256` in 
 Delivery audits include `verification_mode`, byte count, verification timestamp, and a SHA-256 digest **only when actually calculated** (empty string for size mode). Existing SQLite audit rows are migrated in place and labeled `sha256`; do not reset the database to switch modes. The dashboard shows the mode explicitly. The NFS safety marker and mount checks apply independently of verification mode.
 
 The two modes here cover only mounted `local`/`nfs` filesystem delivery; SSH SFTP/SCP delivery has separate code and does not yet implement this mode distinction. The default size mode should not be represented as cryptographically verified in customer acceptance reports.
+
+## Staging retention settings (backward compatible)
+
+Prefer these descriptive INI settings in `[main]`:
+
+```ini
+keep_uncompressed_after_gzip = false
+keep_staged_file = false
+```
+
+- `keep_uncompressed_after_gzip` determines whether the original, uncompressed staged CSV remains after gzip succeeds. It does nothing when `gzip = false`.
+- `keep_staged_file` determines whether the staged transfer artifact remains after successful transfer. For `protocol = nfs` and `false`, the local staged CSV or gzip is deleted **after the job is marked complete**; the Data Box destination and original Splunk bucket are never deleted by this setting. The existing `protocol = local` cleanup behavior is unchanged.
+
+**Legacy aliases remain supported:** INI keys `keep_csv` and `keep_final`, and CLI flags `--keep-csv` and `--keep-final`. The preferred CLI flags are `--keep-uncompressed-after-gzip` and `--keep-staged-file`. Both default to `false`. If an INI contains an old and a new name for the same setting, the **new name takes precedence** irrespective of line ordering. Explicit CLI flags override INI settings; if multiple old/new aliases for the same setting occur on the command line, the **last flag wins**. Existing customer INI files require no changes.
