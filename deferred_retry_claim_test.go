@@ -31,8 +31,10 @@ func newDeferredClaimDB(t *testing.T)(*sql.DB,Config){
 func insertDeferredClaimJob(t *testing.T,db *sql.DB,bucket,stage string,attempts int,delay time.Duration)int64{
  t.Helper()
  source:="/fake/"+bucket
- r,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size,stage,attempts) VALUES('idx',?,?,1,?,?)",
-  bucket,source,stage,attempts)
+ lastFailure:=int64(0)
+ if attempts>0{lastFailure=time.Now().Add(-2*time.Minute).Unix()}
+ r,e:=db.Exec("INSERT INTO jobs(idx,bucket,source,source_size,stage,attempts,last_failure_unix) VALUES('idx',?,?,1,?,?,?)",
+  bucket,source,stage,attempts,lastFailure)
  if e!=nil{t.Fatal(e)}
  id,e:=r.LastInsertId();if e!=nil{t.Fatal(e)}
  if delay>0{
@@ -135,4 +137,27 @@ func TestFallbackClaimRespectsWorkerCapacity(t *testing.T){
  if !claimed{t.Fatal("first retry was not claimed")}
  _,claimed=claimDeferred(t,db,c,"export")
  if claimed{t.Fatal("retry fallback exceeded export worker cap")}
+}
+
+func TestRetryOnlyFallbackHonorsHardSixtySecondFloor(t *testing.T){
+ db,c:=newDeferredClaimDB(t)
+ id:=insertDeferredClaimJob(t,db,"db_recent_failure","export_pending",1,45*time.Minute)
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Unix(),id);err!=nil{t.Fatal(err)}
+ job,claimed:=claimDeferred(t,db,c,"export")
+ if claimed{t.Fatalf("job with failure less than 60 seconds old was claimed: %+v",job)}
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Add(-61*time.Second).Unix(),id);err!=nil{t.Fatal(err)}
+ job,claimed=claimDeferred(t,db,c,"export")
+ if !claimed||job.ID!=id{t.Fatalf("aged retry was not claimed: claimed=%v job=%+v",claimed,job)}
+}
+
+func TestNormalEligibleRetryHonorsHardSixtySecondFloor(t *testing.T){
+ db,c:=newDeferredClaimDB(t)
+ id:=insertDeferredClaimJob(t,db,"db_recent_retry","export_pending",1,45*time.Minute)
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Unix(),id);err!=nil{t.Fatal(err)}
+ if _,err:=db.Exec("UPDATE retry_schedule SET next_attempt_unix=? WHERE job_id=?",time.Now().Add(-10*time.Second).Unix(),id);err!=nil{t.Fatal(err)}
+ job,claimed:=claimDeferred(t,db,c,"export")
+ if claimed{t.Fatalf("normal claim ignored minimum interval: %+v",job)}
+ if _,err:=db.Exec("UPDATE jobs SET last_failure_unix=? WHERE id=?",time.Now().Add(-61*time.Second).Unix(),id);err!=nil{t.Fatal(err)}
+ job,claimed=claimDeferred(t,db,c,"export")
+ if !claimed||job.ID!=id{t.Fatalf("eligible retry was not claimed: claimed=%v job=%+v",claimed,job)}
 }
