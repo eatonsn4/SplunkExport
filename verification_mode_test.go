@@ -79,3 +79,15 @@ func TestDeliveryIntegrityMigrationPreservesPriorSHA256(t *testing.T){
  if err=db.QueryRow("SELECT sha256,verification_mode FROM delivery_integrity WHERE job_id=1").Scan(&digest,&mode);err!=nil{t.Fatal(err)}
  if digest!="abc"||mode!="sha256"{t.Fatalf("historic audit lost: %q %q",digest,mode)}
 }
+
+func TestSizeCopyIgnoresLegacyDestinationLock(t *testing.T){
+ src,target,data:=createTransferFixture(t)
+ if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{t.Fatal(err)}
+ lock:=target+".splunkexport-lock"
+ if err:=os.Mkdir(lock,0700);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(target+".part",data[:len(data)/2],0600);err!=nil{t.Fatal(err)}
+ proof,err:=copySizeWithResult(context.Background(),src,target,nil);if err!=nil{t.Fatal(err)}
+ if proof.Mode!="size"{t.Fatalf("unexpected mode %q",proof.Mode)}
+ assertTransferred(t,src,target)
+ if _,err:=os.Stat(lock);err!=nil{t.Fatalf("legacy lock directory unexpectedly modified: %v",err)}
+}
