@@ -19,6 +19,23 @@ func openState(path string)(*sql.DB,error){
  "CREATE TABLE IF NOT EXISTS transfer_timings(job_id INTEGER PRIMARY KEY, started_unix_ns INTEGER NOT NULL, completed_unix_ns INTEGER, bytes INTEGER)",
  "CREATE TABLE IF NOT EXISTS worker_runtime(id INTEGER PRIMARY KEY CHECK(id=1), run_id TEXT NOT NULL, heartbeat_unix_ns INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS worker_activity(run_id TEXT NOT NULL, worker_id TEXT NOT NULL, stage TEXT NOT NULL, status TEXT NOT NULL, bucket TEXT NOT NULL DEFAULT '', started_unix_ns INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', PRIMARY KEY(run_id,worker_id))"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ // Per-job retry age is a hard safety floor even in retry-only drain mode.
+ // Old pending retries get a conservative 60-second floor after upgrade.
+ retryColumns,e:=db.Query("PRAGMA table_info(retry_schedule)")
+ if e!=nil{db.Close();return nil,e}
+ hasLastAttempt:=false
+ for retryColumns.Next(){
+  var seq,notnull,pk int;var name,typ string;var defaultValue sql.NullString
+  if e=retryColumns.Scan(&seq,&name,&typ,&notnull,&defaultValue,&pk);e!=nil{break}
+  if name=="last_attempt_unix"{hasLastAttempt=true}
+ }
+ if e==nil{e=retryColumns.Err()}
+ retryColumns.Close()
+ if e!=nil{db.Close();return nil,e}
+ if !hasLastAttempt{
+  if _,e=db.Exec("ALTER TABLE retry_schedule ADD COLUMN last_attempt_unix INTEGER NOT NULL DEFAULT 0");e!=nil{db.Close();return nil,e}
+  if _,e=db.Exec("UPDATE retry_schedule SET last_attempt_unix=? WHERE last_attempt_unix=0",time.Now().Unix());e!=nil{db.Close();return nil,e}
+ }
  // Existing installations have a delivery_integrity table without a mode
  // column. Add it in place and preserve all historic SHA-256 audit records.
  rows,e:=db.Query("PRAGMA table_info(delivery_integrity)")
@@ -130,6 +147,8 @@ func resetRunning(db *sql.DB)error{
  return e
 }
 
+const minimumRetryInterval = 60*time.Second
+
 func retryDelay(attempt int)time.Duration{
  if attempt<1{attempt=1}
  if attempt>11{attempt=11}
@@ -188,9 +207,12 @@ func recordClassifiedFailureContext(ctx context.Context,db *sql.DB,id int64,from
   if _,e=tx.Exec("DELETE FROM retry_schedule WHERE job_id=?",id);e!=nil{return e}
   if _,e=tx.Exec("DELETE FROM disk_waits WHERE job_id=?",id);e!=nil{return e}
  }else{
-  next:=time.Now().Add(retryDelay(attempts)).Unix()
-  if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix) VALUES(?,?)
-  ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix`,id,next);e!=nil{return e}
+  now:=time.Now()
+  delay:=retryDelay(attempts)
+  if delay<minimumRetryInterval{delay=minimumRetryInterval}
+  next:=now.Add(delay).Unix()
+  if _,e=tx.Exec(`INSERT INTO retry_schedule(job_id,next_attempt_unix,last_attempt_unix) VALUES(?,?,?)
+  ON CONFLICT(job_id) DO UPDATE SET next_attempt_unix=excluded.next_attempt_unix,last_attempt_unix=excluded.last_attempt_unix`,id,next,now.Unix());e!=nil{return e}
  }
  return tx.Commit()
  })
