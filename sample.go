@@ -84,14 +84,20 @@ func runSample(ctx context.Context,c Config,jobs []Job)error{
   guard=func()error{return requireNFSMount(c.Destination)}
   if err=guard();err!=nil{return err}
  }
- proof,err:=copyVerifiedWithResult(ctx,source,target,guard)
+ var proof verifiedCopyResult
+ if c.VerificationMode=="size"{proof,err=copySizeWithResult(ctx,source,target,guard)
+ }else{proof,err=copyVerifiedWithResult(ctx,source,target,guard)}
  if err!=nil{return fmt.Errorf("sample delivery: %w",err)}
  if guard!=nil{if err=guard();err!=nil{return err}}
  st,err:=os.Lstat(target);if err!=nil{return err}
  if !st.Mode().IsRegular()||!os.SameFile(st,proof.FinalInfo)||st.Size()!=proof.Bytes{
   return fmt.Errorf("sample delivered file changed after verification: %s",target)
  }
- fmt.Printf("Verified sample delivery to %s (%d bytes; SHA-256 %s)\n",target,st.Size(),hex.EncodeToString(proof.SHA256[:]))
+ if proof.Mode=="sha256"{
+  fmt.Printf("Verified sample delivery to %s (%d bytes; SHA-256 %s)\n",target,st.Size(),hex.EncodeToString(proof.SHA256[:]))
+ }else{
+  fmt.Printf("Size-verified sample delivery to %s (%d bytes; sync and rename successful; no checksum performed)\n",target,st.Size())
+ }
  return nil
 }
 func copyCSVSample(source,target string,limit int)error{
