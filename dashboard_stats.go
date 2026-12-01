@@ -9,11 +9,11 @@ func dashboardStats(db *sql.DB,c Config)(dashboardData,map[string]int64,map[stri
  var sourceTotal,sourceDone int64
  err:=db.QueryRow(`SELECT COUNT(*),
  COALESCE(SUM(source_size),0),
- COALESCE(SUM(CASE WHEN stage NOT IN ('export_pending','export_running','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') THEN source_size ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN stage NOT IN ('export_pending','export_running') THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN (stage NOT IN ('export_pending','export_running','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') OR (stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') AND csv_bytes>0)) THEN source_size ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN (stage NOT IN ('export_pending','export_running','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') OR (stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') AND csv_bytes>0)) THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN stage IN ('transfer_pending','transfer_running','done') THEN 1 ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN stage='done' THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN stage NOT IN ('export_pending','export_running') THEN csv_bytes ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN (stage NOT IN ('export_pending','export_running','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') OR (stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') AND csv_bytes>0)) THEN csv_bytes ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN stage='done' THEN CASE WHEN final_bytes>0 THEN final_bytes ELSE csv_bytes END ELSE 0 END),0)
  FROM jobs`).Scan(&d.Total,&sourceTotal,&sourceDone,&d.ExportDone,&d.CompressDone,&d.TransferDone,&d.CSVBytes,&d.DeliveredBytes)
  if err!=nil{return d,nil,nil,err}
