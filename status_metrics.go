@@ -38,6 +38,8 @@ func collectStatus(db *sql.DB,c Config,now time.Time)(dashboardData,error){
   d.Throughput=throughputMetric{Bytes:bytes,Transfers:count,
    MiBPerSecond:float64(bytes)/(float64(last-first)/float64(time.Second))/(1<<20),Available:true}
  }
+ d.Workers,d.WorkerSummary,d.WorkerOnline,err=collectWorkerMetrics(db,c,now)
+ if err!=nil{return d,fmt.Errorf("read worker activity: %w",err)}
  // Disk admission is also calculated once, using exactly the same rules
  // for both views. Unavailable mount/disk probes are explicitly labeled.
  stages:=[]struct{name,label string;workers int;multiplier float64;path string}{
