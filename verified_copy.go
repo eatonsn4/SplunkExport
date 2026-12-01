@@ -20,6 +20,7 @@ var errDestinationExists = errors.New("destination already exists")
 // No final path is published until the complete temporary file passes SHA-256.
 // Final publication uses same-filesystem rename after SHA-256 validation, without links.
 type verifiedCopyResult struct {
+ Mode string
  SHA256 [32]byte
  Bytes int64
  SourceInfo os.FileInfo
@@ -126,6 +127,7 @@ func copyVerifiedWithResult(ctx context.Context, source, target string, guard fu
   return result,fmt.Errorf("renamed destination identity or size changed: %s",target)
  }
  copy(result.SHA256[:],expected)
+ result.Mode="sha256"
  result.Bytes=srcInfo.Size()
  result.SourceInfo=srcInfo
  result.FinalInfo=finalInfo
