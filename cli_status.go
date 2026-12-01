@@ -35,6 +35,15 @@ func printCLIStatusWithConfig(c Config,w io.Writer)error{
   d.TransferDone,d.Total,d.TransferPct,d.DeliveredBytes,float64(d.DeliveredBytes)/(1<<40))
  fmt.Fprintf(w,"Completed: %d / %d buckets (%.1f%%)\n",d.TransferDone,d.Total,percent(int64(d.TransferDone),int64(d.Total)))
  fmt.Fprintf(w,"Jobs with errors: %d\n",d.ErrorJobs)
+ fmt.Fprintln(w,"\nWorker activity:")
+ if d.WorkerOnline{fmt.Fprintln(w,"  Exporter: online")}else{fmt.Fprintln(w,"  Exporter: offline (no recent heartbeat)")}
+ for _,group:=range d.WorkerSummary{
+  fmt.Fprintf(w,"  %-10s configured=%d running=%d idle=%d\n",group.Stage,group.Configured,group.Running,group.Idle)
+ }
+ fmt.Fprintln(w,"  Worker ID        State       Elapsed     Current bucket")
+ for _,worker:=range d.Workers{
+  fmt.Fprintf(w,"  %-16s %-11s %6ds     %s\n",worker.ID,worker.Status,worker.RunningSeconds,worker.Bucket)
+ }
  fmt.Fprintln(w,"\nStage breakdown:")
  for _,m:=range d.Stages{
   fmt.Fprintf(w,"  %-19s %9d buckets   %10.2f GiB source\n",m.Name,m.Buckets,float64(m.SourceBytes)/(1<<30))
