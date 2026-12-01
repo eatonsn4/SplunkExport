@@ -165,11 +165,15 @@ func TestVerifiedCopyRenamesVerifiedPartialWithoutSecondCopy(t *testing.T){
  if runtime.GOOS!="windows"&&!os.SameFile(partInfo,finalInfo){t.Fatal("final is not the verified temporary file renamed in place")}
  assertTransferred(t,src,target)
 }
-func TestVerifiedCopyExistingTransferLockFailsClosed(t *testing.T){
- src,target,_:=createTransferFixture(t)
+// Leftover directory markers from older binaries must not block partial
+// recovery or be deleted implicitly by a transfer.
+func TestVerifiedCopyIgnoresLegacyDestinationLock(t *testing.T){
+ src,target,data:=createTransferFixture(t)
  if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{t.Fatal(err)}
  lock:=target+".splunkexport-lock"
  if err:=os.Mkdir(lock,0700);err!=nil{t.Fatal(err)}
- if err:=copyVerified(context.Background(),src,target,nil);err==nil||!strings.Contains(err.Error(),"locked"){t.Fatalf("expected lock rejection: %v",err)}
- if _,err:=os.Stat(target);!errors.Is(err,os.ErrNotExist){t.Fatalf("published despite lock: %v",err)}
+ if err:=os.WriteFile(target+".part",data[:len(data)/2],0600);err!=nil{t.Fatal(err)}
+ if err:=copyVerified(context.Background(),src,target,nil);err!=nil{t.Fatal(err)}
+ assertTransferred(t,src,target)
+ if _,err:=os.Stat(lock);err!=nil{t.Fatalf("legacy lock directory unexpectedly modified: %v",err)}
 }
