@@ -43,6 +43,7 @@ type Config struct {
  MinFreeGB float64
  RetrySeconds int
  MaxExporterRetries int
+ RecheckFailuresOnResume bool
  DiscoverySeconds int
  Dashboard bool
  DashboardBind string
@@ -56,7 +57,7 @@ type Config struct {
 func defaults() Config {
  return Config{Splunk:"splunk", Stage:"./staging", DB:"./splunkexport.sqlite", Destination:"./output", Protocol:"local", VerificationMode:"size",
  RemotePort:22,ExportWorkers:2,GzipWorkers:2,TransferWorkers:2,Multiplier:2.25,MinFreeGB:10,
- RetrySeconds:30,MaxExporterRetries:3,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
+ RetrySeconds:30,MaxExporterRetries:20,RecheckFailuresOnResume:true,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
 }
 // loadConfig applies defaults, optional INI values, then CLI overrides;
 // it validates worker counts, disk requirements, and remote credentials.
@@ -86,7 +87,7 @@ func loadConfig(args []string) (Config,error) {
    {"keep_uncompressed_after_gzip",&c.KeepUncompressedAfterGzip},
    {"keep_staged_file",&c.KeepStagedFile},
   }{if e:=readBool(x.k,x.p);e!=nil{return c,e}}
-  for _,x:=range []struct{k string;p *bool}{{"include_warm",&c.IncludeWarm},{"include_replicas",&c.IncludeReplicas},{"gzip",&c.Gzip},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample},{"sample_local_only",&c.SampleLocalOnly}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
+  for _,x:=range []struct{k string;p *bool}{{"include_warm",&c.IncludeWarm},{"include_replicas",&c.IncludeReplicas},{"gzip",&c.Gzip},{"dashboard",&c.Dashboard},{"fresh",&c.Fresh},{"sample",&c.Sample},{"sample_local_only",&c.SampleLocalOnly},{"recheck_failures_on_resume",&c.RecheckFailuresOnResume}} {if e:=readBool(x.k,x.p);e!=nil{return c,e}}
  }
  fs:=flag.NewFlagSet("splunkexport",flag.ContinueOnError)
  _=fs.String("config",configPath,"INI configuration file")
@@ -119,7 +120,8 @@ func loadConfig(args []string) (Config,error) {
  fs.Float64Var(&c.Multiplier,"export-space-multiplier",c.Multiplier,"export stage disk multiplier")
  fs.Float64Var(&c.MinFreeGB,"min-free-gb",c.MinFreeGB,"minimum free staging space in GiB")
  fs.IntVar(&c.RetrySeconds,"retry-seconds",c.RetrySeconds,"free-space retry interval")
- fs.IntVar(&c.MaxExporterRetries,"max-exporter-retries",c.MaxExporterRetries,"maximum retries after initial failure, for any processing stage")
+ fs.IntVar(&c.MaxExporterRetries,"max-exporter-retries",c.MaxExporterRetries,"maximum retries after initial exporttool command failure")
+ fs.BoolVar(&c.RecheckFailuresOnResume,"recheck-failures-on-resume",c.RecheckFailuresOnResume,"requeue terminal failures and skipped buckets on restart")
  fs.IntVar(&c.DiscoverySeconds,"discovery-seconds",c.DiscoverySeconds,"periodic new-bucket scan interval (0 disables)")
  fs.BoolVar(&c.Dashboard,"dashboard",c.Dashboard,"enable read-only HTTP dashboard")
  fs.StringVar(&c.DashboardBind,"dashboard-bind",c.DashboardBind,"dashboard listen address")
