@@ -43,11 +43,18 @@ func discoverWithState(ctx context.Context,c Config,db *sql.DB)([]Job,error){
   parts:=[]string{"colddb"}
   if c.IncludeWarm{parts=append(parts,"db")}
   for _,part:=range parts{
-   dir:=filepath.Join(p,part);entries,e:=os.ReadDir(dir);if e!=nil{continue}
+   dir:=filepath.Join(p,part);entries,e:=os.ReadDir(dir);if e!=nil{
+   if os.IsNotExist(e){continue}
+   return nil,fmt.Errorf("read index bucket directory %s: %w",dir,e)
+  }
    for _,entry:=range entries{
     if err:=ctx.Err();err!=nil{return nil,err}
     if !entry.IsDir()||(!strings.HasPrefix(entry.Name(),"db_")&&!strings.HasPrefix(entry.Name(),"rb_")){continue}
-    source:=filepath.Join(dir,entry.Name());canonical,e:=filepath.EvalSymlinks(source);if e!=nil||seen[canonical]{continue};seen[canonical]=true
+    source:=filepath.Join(dir,entry.Name());canonical,e:=filepath.EvalSymlinks(source);if e!=nil{
+     if os.IsNotExist(e){continue} // Bucket rolled during discovery.
+     return nil,fmt.Errorf("resolve bucket %s: %w",source,e)
+    }
+    if seen[canonical]{continue};seen[canonical]=true
     var size int64
     cached:=false
     if db!=nil{
