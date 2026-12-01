@@ -1,0 +1,25 @@
+package main
+
+import(
+ "database/sql"
+ "path/filepath"
+ "testing"
+)
+
+func TestExistingJobsTableGetsNoEventsCounter(t *testing.T){
+ path:=filepath.Join(t.TempDir(),"legacy.db")
+ legacy,err:=sql.Open("sqlite",path);if err!=nil{t.Fatal(err)}
+ _,err=legacy.Exec(`CREATE TABLE jobs(id INTEGER PRIMARY KEY,idx TEXT,bucket TEXT,source TEXT UNIQUE,source_size INTEGER,stage TEXT DEFAULT 'export_pending',csv TEXT DEFAULT '',final TEXT DEFAULT '',csv_bytes INTEGER DEFAULT 0,final_bytes INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,error TEXT DEFAULT '')`)
+ if err!=nil{t.Fatal(err)}
+ _,err=legacy.Exec("INSERT INTO jobs(idx,bucket,source,attempts) VALUES('idx','rb_test','old-source',1)")
+ if err!=nil{t.Fatal(err)}
+ legacy.Close()
+ db,err:=openState(path);if err!=nil{t.Fatal(err)}
+ defer db.Close()
+ var count int
+ if err=db.QueryRow("SELECT no_events_attempts FROM jobs WHERE bucket='rb_test'").Scan(&count);err!=nil{t.Fatal(err)}
+ if count!=0{t.Fatalf("legacy counter not defaulted: %d",count)}
+ if err=db.Close();err!=nil{t.Fatal(err)}
+ reopened,err:=openState(path);if err!=nil{t.Fatal(err)};defer reopened.Close()
+ if err=reopened.QueryRow("SELECT no_events_attempts FROM jobs WHERE bucket='rb_test'").Scan(&count);err!=nil{t.Fatal(err)}
+}
