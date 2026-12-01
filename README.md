@@ -1,5 +1,7 @@
 # SplunkExport
 
+> **Implementation documentation:** See [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) for code architecture, file responsibilities, SQLite schema, stage transitions, recovery, operator configuration and test limitations. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for current development readiness.
+
 SplunkExport is a planned Go CLI utility for high-throughput, resumable export of Splunk Enterprise events to CSV using Splunk's local `exporttool`. It is intended for one-time migrations (including deployments at approximately 400 TB scale) and reusable for future export projects. This README describes **requirements and intended behavior**, not capabilities already implemented.
 
 ## Design principles
@@ -10,6 +12,10 @@ SplunkExport is a planned Go CLI utility for high-throughput, resumable export o
 - Optimize for throughput with bounded, separately tuned export, compression, and transfer worker pools and conservative staging-space safeguards.
 - Persist progress in **SQLite using a pure-Go driver**, recover from interruption, and prevent unintended duplicate remote deliveries.
 - Minimize runtime and build dependencies; support the **latest two major Splunk Enterprise versions** at the time of release, with an explicitly tested compatibility matrix.
+
+## NFS destination (preferred for this migration)
+
+The exporter now accepts `--protocol nfs --destination <mounted-path>` or `protocol = nfs` in the INI configuration. **Mount the NFS export through the operating system first**. On the mounted share, create a regular file named `.splunkexport-nfs-ready` before starting SplunkExport; the exporter will not create or mount the share itself. On Linux it additionally verifies the destination resides on an NFS/NFSv4 filesystem. NFS uses the existing filesystem-copy pipeline, destination disk-space admission, checksum-based resume reconciliation, and read-only dashboard metrics. SCP, SFTP and ordinary local delivery remain available. See [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md#nfs-operator-setup-preferred-transfer-mode) for setup and failure precautions.
 
 ## Linux and Windows parity
 
@@ -182,3 +188,17 @@ The first production release must:
 - Specify safe remote name-conflict and retry behavior without special remote prechecks in fresh mode.
 - Finalize CLI/INI setting names, host-key policy, password handling, and dashboard binding defaults.
 - Document behavior when staged output expands beyond the space allowance, a filesystem fills during a running job, or an existing remote file conflicts with the next transfer. Identify which SCP/SFTP servers provide a trustworthy remote free-space query.
+
+
+## Terminal export failures and failure reporting
+
+`max_exporter_retries = 20` is the default and accepts a nonnegative integer in `[main]` or `--max-exporter-retries` on the command line. The limit applies **only to failures returned by the Splunk exporttool command** (20 retries after the initial unsuccessful execution), using the existing exponential backoff (up to one hour). Disk-admission deferrals do not claim jobs and consume no attempts. Other stage errors (including staging filesystem, gzip, NFS, and transfer errors) follow the usual backoff and do not consume the exporttool retry budget. `exporttool_attempts` is persisted separately from total `attempts` and `no_events_attempts`. A successful stage transition follows the existing pipeline; terminal outcomes cannot be claimed by workers unless rechecked on a restart.
+
+An `exporttool` failure is specifically classified as `no events` when its **combined output contains the literal phrase `no events`, case-insensitively**. Exit code 12 alone is not the classifier, and no `.tsidx` checks are performed. The first occurrence retries once under standard scheduling; the second occurrence for an `rb_*` bucket enters `skipped_nonsearchable_replica`, and the second for a `db_*` bucket enters `skipped_no_events_in_bucket`. All other errors exhaust the general retry limit and enter `failed_needs_review`. Any skipped/failed bucket retains its error text and is **never counted as exported or delivered**. Completed processing does not necessarily mean all buckets were successfully delivered.
+
+`splunkexport status --config /path/to/config.cfg` shows terminal failure-code counts (including zero counts) in the CLI and web stage breakdown. `splunkexport failuredetail --config /path/to/config.cfg` is read-only and prints counts, then a bucket-by-bucket report covering terminal failure codes and retrying errors, including index, bucket, source, attempts, number of no-event occurrences, and raw error detail. Existing SQLite inventories automatically gain the new `no_events_attempts` column; do not run with `--fresh` just to upgrade.
+
+
+### Retry failed buckets on resume (default)
+
+`recheck_failures_on_resume = true` is the default; override it with `--recheck-failures-on-resume=false` or in `[main]`. During a normal startup, terminal `failed_needs_review`, `skipped_nonsearchable_replica`, and `skipped_no_events_in_bucket` jobs are requeued and their per-run retry counters reset. Their last error remains visible until a successful stage transition clears it. Jobs with pending error/retry schedules become immediately eligible on restart (the prior wait deadline is removed). Jobs already in `done` are NEVER reset; `--fresh` is not used. Existing staged CSV references are preserved for failures originating after export. Replica buckets are rechecked only when `include_replicas = true`, so resume cannot silently override the replica-safety setting. The normal discovery scan still runs after the recheck. If `recheck_failures_on_resume = false`, terminal jobs remain terminal and existing retry deadlines remain effective. An interrupted running-stage job is still reset by normal crash recovery.

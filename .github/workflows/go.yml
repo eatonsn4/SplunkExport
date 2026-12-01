@@ -1,0 +1,25 @@
+name: Go checks
+on:
+  push:
+    branches: [main, implementation/initial-go-exporter]
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go mod tidy
+      - run: go test ./...
+      - run: go vet ./...
+        if: runner.os == 'Linux'
+      - run: go test -race ./...
+        if: runner.os == 'Linux'
+      - run: go build ./...
