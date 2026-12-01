@@ -2,6 +2,7 @@ package main
 
 import (
  "bytes"
+ "context"
  "database/sql"
  "errors"
  "os"
@@ -100,7 +101,7 @@ func TestNoEventsRecognizesMessageNotExitCode(t *testing.T){
  c:=defaults();c.DB=filepath.Join(root,"state.db");c.Stage=root;c.ExportTool=script
  db,e:=openState(c.DB);if e!=nil{t.Fatal(e)};defer db.Close()
  j:=testPolicyJob(t,db,"rb_100_10_1")
- err:=doExport(t.Context(),c,j,"host")
+ err:=doExport(context.Background(),c,j,"host")
  if !errors.Is(err,errExportNoEvents){t.Fatalf("no-events output with exit 7 not recognized: %v",err)}
 }
 func TestFailureDetailAndStatusCodes(t *testing.T){
