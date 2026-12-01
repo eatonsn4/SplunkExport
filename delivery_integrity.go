@@ -21,7 +21,7 @@ func completeVerifiedDelivery(ctx context.Context, db *sql.DB, job Job, source, 
  expected,err:=hashFileContext(ctx,source);if err!=nil{return fmt.Errorf("final source SHA-256: %w",err)}
  actual,err:=hashFileContext(ctx,target);if err!=nil{return fmt.Errorf("final destination SHA-256: %w",err)}
  if expected!=actual{return fmt.Errorf("final SHA-256 mismatch for %s",target)}
- proof:=verifiedCopyResult{SHA256:expected,Bytes:src.Size(),SourceInfo:src,FinalInfo:dst}
+ proof:=verifiedCopyResult{Mode:"sha256",SHA256:expected,Bytes:src.Size(),SourceInfo:src,FinalInfo:dst}
  return completeVerifiedDeliveryWithProof(ctx,db,job,source,target,guard,proof)
 }
 
@@ -51,8 +51,18 @@ func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job,
  if err!=nil{return err}
  n,err:=result.RowsAffected();if err!=nil{return err}
  if n!=1{return fmt.Errorf("verified completion rejected for job %d",job.ID)}
- digest:=hex.EncodeToString(proof.SHA256[:])
- if len(digest)!=sha256.Size*2{return fmt.Errorf("unexpected SHA-256 encoding")}
- if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes) VALUES(?,?,?)",job.ID,digest,proof.Bytes);err!=nil{return err}
+ var digest string
+ switch proof.Mode{
+ case "sha256":
+  digest=hex.EncodeToString(proof.SHA256[:])
+  if len(digest)!=sha256.Size*2{return fmt.Errorf("unexpected SHA-256 encoding")}
+ case "size":
+  // The old schema requires a non-NULL SHA-256 value. An empty string
+  // explicitly means NOT HASHED, never a fabricated hash.
+  digest=""
+ default:
+  return fmt.Errorf("unsupported proof verification mode %q",proof.Mode)
+ }
+ if _,err=tx.ExecContext(ctx,"INSERT INTO delivery_integrity(job_id,sha256,bytes,verification_mode) VALUES(?,?,?,?)",job.ID,digest,proof.Bytes,proof.Mode);err!=nil{return err}
  return tx.Commit()
 }
