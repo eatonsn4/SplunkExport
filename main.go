@@ -50,7 +50,7 @@ func run()error {
  // binary; require an explicit review before proceeding.
  if !c.IncludeReplicas {
   var oldReplicas int64
-  if err=db.QueryRow("SELECT COUNT(*) FROM jobs WHERE bucket GLOB 'rb_*' AND stage!='done'").Scan(&oldReplicas);err!=nil{return err}
+  if err=db.QueryRow("SELECT COUNT(*) FROM jobs WHERE bucket GLOB 'rb_*' AND stage NOT IN ('done','skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review')").Scan(&oldReplicas);err!=nil{return err}
   if oldReplicas>0{return fmt.Errorf("refusing to run: SQLite inventory contains %d unfinished rb_* replica jobs from an earlier run; review/archive state before proceeding, or explicitly opt in with --include-replicas (unsafe without cluster-wide deduplication)",oldReplicas)}
  }
  discovered,err:=discoverWithState(ctx,c,db);if err!=nil{return err}
