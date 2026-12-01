@@ -18,7 +18,7 @@ var errDestinationExists = errors.New("destination already exists")
 // copyVerified delivers a staged artifact via a filesystem mount (local or NFS).
 // The stable .part file is retained after interruption for validated resumption.
 // No final path is published until the complete temporary file passes SHA-256.
-// A hard link publishes without replacing another writer's final file.
+// Final publication uses an ordinary exclusive file copy, without links.
 func copyVerified(ctx context.Context, source, target string, guard func() error) error {
  if err:=ctx.Err();err!=nil{return err}
  if guard!=nil{if err:=guard();err!=nil{return err}}
@@ -85,19 +85,32 @@ func copyVerified(ctx context.Context, source, target string, guard func() error
  if guard!=nil{if err=guard();err!=nil{return err}}
  if err=ctx.Err();err!=nil{return err}
  if err=verifyOpenPartial(tmp,partInfo);err!=nil{return err}
- if err=os.Link(tmp,target);err!=nil{
-  // Another worker may have published the final path between the initial
-  // existence check and our link. Only an actual EEXIST is reconcilable.
+
+ // Publish with a standard copy; O_EXCL never overwrites an existing final.
+ // The final path is visible while it is being written. If the process crashes
+ // during this phase, an incomplete final can remain; SHA-256 reconciliation
+ // rejects it rather than ever marking the migration complete.
+ final,err:=os.OpenFile(target,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600)
+ if err!=nil{
   if errors.Is(err,os.ErrExist){return fmt.Errorf("%w: %s",errDestinationExists,target)}
-  return fmt.Errorf("atomic no-overwrite publication failed for %s (filesystem must support hard links): %w",target,err)
+  return fmt.Errorf("create final destination %s: %w",target,err)
  }
- finalInfo,err:=os.Lstat(target);if err!=nil{return err}
- if !finalInfo.Mode().IsRegular()||!os.SameFile(partInfo,finalInfo){return fmt.Errorf("published file identity changed: %s",target)}
- // The final path is now a second name for the verified inode. Read it again
- // after publication, before reporting success to SQLite.
+ published:=false
+ defer func(){
+  _=final.Close()
+  if !published{_ =os.Remove(target)}
+ }()
+ if _,err=dst.Seek(0,io.SeekStart);err!=nil{return err}
+ n,err:=io.Copy(final,&contextReader{ctx:ctx,r:dst})
+ if err!=nil{return fmt.Errorf("copy verified partial to destination: %w",err)}
+ if n!=srcInfo.Size(){return fmt.Errorf("published byte count mismatch (%d != %d)",n,srcInfo.Size())}
+ if err=final.Sync();err!=nil{return fmt.Errorf("sync copied destination: %w",err)}
+ if err=final.Close();err!=nil{return fmt.Errorf("close copied destination: %w",err)}
  if guard!=nil{if err=guard();err!=nil{return err}}
- finalHash,err:=hashFileContext(ctx,target);if err!=nil{return fmt.Errorf("verify published destination: %w",err)}
- if !equalDigest(expected,finalHash[:]){return fmt.Errorf("published destination checksum mismatch: %s",target)}
+ finalHash,err:=hashFileContext(ctx,target)
+ if err!=nil{return fmt.Errorf("verify copied destination: %w",err)}
+ if !equalDigest(expected,finalHash[:]){return fmt.Errorf("copied destination SHA-256 mismatch: %s",target)}
+ published=true
  if err=dst.Close();err!=nil{return err}
  if err=os.Remove(tmp);err!=nil{return fmt.Errorf("remove verified partial: %w",err)}
  return nil
