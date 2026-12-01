@@ -121,7 +121,7 @@ func loadConfig(args []string) (Config,error) {
  fs.Float64Var(&c.MinFreeGB,"min-free-gb",c.MinFreeGB,"minimum free staging space in GiB")
  fs.IntVar(&c.RetrySeconds,"retry-seconds",c.RetrySeconds,"free-space retry interval")
  fs.IntVar(&c.MaxExporterRetries,"max-exporter-retries",c.MaxExporterRetries,"maximum retries after initial exporttool command failure")
- fs.BoolVar(&c.RecheckFailuresOnResume,"recheck-failures-on-resume",c.RecheckFailuresOnResume,"requeue terminal failures and skipped buckets on restart")
+ fs.BoolVar(&c.RecheckFailuresOnResume,"recheck-failures-on-resume",c.RecheckFailuresOnResume,"recheck no-events skips/failures on restart (other failures always rechecked)")
  fs.IntVar(&c.DiscoverySeconds,"discovery-seconds",c.DiscoverySeconds,"periodic new-bucket scan interval (0 disables)")
  fs.BoolVar(&c.Dashboard,"dashboard",c.Dashboard,"enable read-only HTTP dashboard")
  fs.StringVar(&c.DashboardBind,"dashboard-bind",c.DashboardBind,"dashboard listen address")
