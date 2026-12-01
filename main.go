@@ -20,7 +20,11 @@ func main() {
 // run initializes configuration, persistent inventory, optional discovery, and all worker pools.
 // With periodic discovery enabled, idle workers remain alive to accept future cold buckets.
 func run()error {
- c,err:=loadConfig(os.Args[1:]);if err!=nil{return err}
+ args:=os.Args[1:]
+ statusOnly:=len(args)>0&&args[0]=="status"
+ if statusOnly{args=args[1:]}
+ c,err:=loadConfig(args);if err!=nil{return err}
+ if statusOnly{return printCLIStatus(c.DB,os.Stdout)}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt);defer stop()
  if err=os.MkdirAll(c.Stage,0750);err!=nil{return err}
  if c.Protocol=="local"{if err=os.MkdirAll(c.Destination,0750);err!=nil{return err}}
