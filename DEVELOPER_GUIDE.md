@@ -238,9 +238,13 @@ An `exporttool` failure is specifically classified as `no events` when its **com
 `splunkexport status --config /path/to/config.cfg` shows terminal failure-code counts (including zero counts) in the CLI and web stage breakdown. `splunkexport failuredetail --config /path/to/config.cfg` is read-only and prints counts, then a bucket-by-bucket report covering terminal failure codes and retrying errors, including index, bucket, source, attempts, number of no-event occurrences, and raw error detail. Existing SQLite inventories automatically gain the new `no_events_attempts` column; do not run with `--fresh` just to upgrade.
 
 
-### Retry failed buckets on resume (default)
+### Retry handling on resume
 
-`recheck_failures_on_resume = true` is the default; override it with `--recheck-failures-on-resume=false` or in `[main]`. During a normal startup, terminal `failed_needs_review`, `skipped_nonsearchable_replica`, and `skipped_no_events_in_bucket` jobs are requeued and their per-run retry counters reset. Their last error remains visible until a successful stage transition clears it. Jobs with pending error/retry schedules become immediately eligible on restart (the prior wait deadline is removed). Jobs already in `done` are NEVER reset; `--fresh` is not used. Existing staged CSV references are preserved for failures originating after export. Replica buckets are rechecked only when `include_replicas = true`, so resume cannot silently override the replica-safety setting. The normal discovery scan still runs after the recheck. If `recheck_failures_on_resume = false`, terminal jobs remain terminal and existing retry deadlines remain effective. An interrupted running-stage job is still reset by normal crash recovery.
+On **every** ordinary startup, non-no-events failures are always rechecked, regardless of `recheck_failures_on_resume`. Terminal `failed_needs_review` jobs are requeued at the appropriate failed stage with retry counters reset; pending jobs with other error messages have old retry/disk waits cleared so they can be reconsidered. Successful `done` jobs and their delivered files remain unchanged.
+
+The `recheck_failures_on_resume` option controls **only no-events failures**. It defaults to `true`: `skipped_no_events_in_bucket` and `skipped_nonsearchable_replica` are requeued, and pending no-events retry waits are cleared. Set `recheck_failures_on_resume = false` to leave those terminal no-events skips alone and retain the retry schedule for still-pending no-events errors. The option never disables reconsideration of other failure types. Replica buckets remain subject to `include_replicas` independently, so a restart cannot silently enable replicas.
+
+The prior error text remains available until the next successful stage transition. Resumed retries continue to obey the hard 60-second minimum since their last failed attempt. Do not use `--fresh` to resume.
 
 ### Retry-only queue drain
 
