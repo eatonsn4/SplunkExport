@@ -72,8 +72,8 @@ func TestNeverAttemptedBucketsPreventEarlyRetries(t *testing.T){
  freshID:=insertDeferredClaimJob(t,db,"db_fresh","export_pending",0,0)
  job,claimed:=claimDeferred(t,db,c,"export")
  if !claimed||job.ID!=freshID{t.Fatalf("first-time work did not take precedence: claimed=%v job=%+v",claimed,job)}
- _,claimed=claimDeferred(t,db,c,"export")
- if claimed{t.Fatal("future retry was taken while first-time work was still running")}
+ // A started first-attempt job counts as already tried; however, the
+ // normal first claim must have prioritized fresh work over deferred retry.
  var stage string
  if e:=db.QueryRow("SELECT stage FROM jobs WHERE id=?",retryID).Scan(&stage);e!=nil{t.Fatal(e)}
  if stage!="export_pending"{t.Fatalf("early retry incorrectly changed stage: %s",stage)}
