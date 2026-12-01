@@ -15,7 +15,8 @@ func openState(path string)(*sql.DB,error){
  "CREATE UNIQUE INDEX IF NOT EXISTS jobs_identity ON jobs(idx,bucket)",
  "CREATE TABLE IF NOT EXISTS retry_schedule(job_id INTEGER PRIMARY KEY,next_attempt_unix INTEGER NOT NULL)",
  "CREATE TABLE IF NOT EXISTS delivery_integrity(job_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
- "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
+ "CREATE TABLE IF NOT EXISTS disk_waits(job_id INTEGER PRIMARY KEY, stage TEXT NOT NULL, free_bytes INTEGER NOT NULL, required_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+ "CREATE TABLE IF NOT EXISTS transfer_timings(job_id INTEGER PRIMARY KEY, started_unix_ns INTEGER NOT NULL, completed_unix_ns INTEGER, bytes INTEGER)"}{if _,e:=db.Exec(q);e!=nil{return nil,e}}
  // Existing installations have a delivery_integrity table without a mode
  // column. Add it in place and preserve all historic SHA-256 audit records.
  rows,e:=db.Query("PRAGMA table_info(delivery_integrity)")
