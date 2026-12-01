@@ -161,6 +161,7 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  if e=os.MkdirAll(filepath.Dir(final),0750);e!=nil{return e}
  tmp:=final+".part"
  _=os.Remove(tmp)
+ defer os.Remove(tmp) // Discard partial CSVs on all export failures, including terminal skips.
  var cmd *exec.Cmd
  if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,tmp,"-csv")
  }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,tmp,"-csv")}
