@@ -33,6 +33,13 @@ func run()error {
  }
  db,err:=openState(c.DB);if err!=nil{return err};defer db.Close()
  if err=resetRunning(db);err!=nil{return err}
+ // A new default must not silently resume replica jobs queued by an older
+ // binary; require an explicit review before proceeding.
+ if !c.IncludeReplicas {
+  var oldReplicas int64
+  if err=db.QueryRow("SELECT COUNT(*) FROM jobs WHERE bucket GLOB 'rb_*' AND stage!='done'").Scan(&oldReplicas);err!=nil{return err}
+  if oldReplicas>0{return fmt.Errorf("refusing to run: SQLite inventory contains %d unfinished rb_* replica jobs from an earlier run; review/archive state before proceeding, or explicitly opt in with --include-replicas (unsafe without cluster-wide deduplication)",oldReplicas)}
+ }
  discovered,err:=discoverWithState(ctx,c,db);if err!=nil{return err}
  if c.Sample{return runSample(ctx,c,discovered)}
  if _,err=ingestDiscovery(db,discovered);err!=nil{return err}
