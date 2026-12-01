@@ -33,8 +33,8 @@ func printFailureDetailWithConfig(c Config,w io.Writer)error{
  rows.Close()
  if total==0{fmt.Fprintln(w,"  (none)")}
  fmt.Fprintln(w,"\nBucket details (terminal states and jobs with retryable errors):")
- fmt.Fprintln(w,"index | bucket | failure_code/stage | attempts | no_events | source | last error")
- details,err:=db.Query(`SELECT idx,bucket,stage,attempts,no_events_attempts,source,error FROM jobs
+ fmt.Fprintln(w,"index | bucket | failure_code/stage | attempts | exporttool_attempts | no_events | source | last error")
+ details,err:=db.Query(`SELECT idx,bucket,stage,attempts,exporttool_attempts,no_events_attempts,source,error FROM jobs
  WHERE error!='' OR stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review')
  ORDER BY CASE WHEN stage IN ('skipped_nonsearchable_replica','skipped_no_events_in_bucket','failed_needs_review') THEN 0 ELSE 1 END,
  stage,idx,bucket`)
@@ -42,10 +42,10 @@ func printFailureDetailWithConfig(c Config,w io.Writer)error{
  defer details.Close()
  found:=false
  for details.Next(){
-  var idx,bucket,code,source,lastError string;var attempts,noEvents int
-  if err=details.Scan(&idx,&bucket,&code,&attempts,&noEvents,&source,&lastError);err!=nil{return err}
+  var idx,bucket,code,source,lastError string;var attempts,toolAttempts,noEvents int
+  if err=details.Scan(&idx,&bucket,&code,&attempts,&toolAttempts,&noEvents,&source,&lastError);err!=nil{return err}
   found=true
-  fmt.Fprintf(w,"%s | %s | %s | %d | %d | %s | %s\n",idx,bucket,code,attempts,noEvents,source,lastError)
+  fmt.Fprintf(w,"%s | %s | %s | %d | %d | %d | %s | %s\n",idx,bucket,code,attempts,toolAttempts,noEvents,source,lastError)
  }
  if err=details.Err();err!=nil{return err}
  if !found{fmt.Fprintln(w,"(none)")}
