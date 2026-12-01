@@ -85,6 +85,65 @@ func claimAdmissible(ctx context.Context, db *sql.DB, c Config, stage string, la
   }
   if chosen.ID!=0||len(batch)<256{break}
  }
+ // When every waiting job has already been attempted, there is no
+ // productive reason to idle for an artificial retry deadline. Preserve
+ // the normal claim query above, and use this fallback ONLY when it found
+ // no disk-admissible work and no first-attempt pending jobs remain.
+ //
+ // Deferred retries are ordered by their existing next_attempt_unix, then
+ // job ID. This preserves scheduled retry order without waiting for time
+ // to pass. Every selected job still passes the normal disk-admission test.
+ if chosen.ID==0{
+  var fresh int
+  if err=conn.QueryRowContext(ctx,`SELECT EXISTS(
+   SELECT 1 FROM jobs WHERE stage=? AND attempts=0 LIMIT 1)`,pending).Scan(&fresh);err!=nil{return Job{},false,err}
+  if fresh==0{
+   var deadlineCursor int64
+   var idCursor int64
+   for {
+    rows,qerr:=conn.QueryContext(ctx,`SELECT j.id,j.idx,j.bucket,j.source,j.source_size,j.stage,j.csv,j.final,j.csv_bytes,j.final_bytes,j.attempts,j.error,r.next_attempt_unix
+     FROM jobs j JOIN retry_schedule r ON r.job_id=j.id
+     WHERE j.stage=? AND r.next_attempt_unix>?
+     AND (r.next_attempt_unix>? OR (r.next_attempt_unix=? AND j.id>?))
+     ORDER BY r.next_attempt_unix,j.id LIMIT 256`,
+     pending,time.Now().Unix(),deadlineCursor,deadlineCursor,idCursor)
+    if qerr!=nil{return Job{},false,qerr}
+    type deferredJob struct{job Job;deadline int64}
+    batch:=make([]deferredJob,0,256)
+    for rows.Next(){
+     var entry deferredJob
+     if qerr=rows.Scan(&entry.job.ID,&entry.job.Index,&entry.job.Bucket,&entry.job.Source,&entry.job.Size,
+      &entry.job.Stage,&entry.job.CSV,&entry.job.Final,&entry.job.BytesCSV,&entry.job.BytesFinal,
+      &entry.job.Attempts,&entry.job.Error,&entry.deadline);qerr!=nil{break}
+     batch=append(batch,entry)
+    }
+    if qerr==nil{qerr=rows.Err()}
+    rows.Close()
+    if qerr!=nil{return Job{},false,qerr}
+    if len(batch)==0{break}
+    deadlineCursor=batch[len(batch)-1].deadline
+    idCursor=batch[len(batch)-1].job.ID
+    for _,entry:=range batch{
+     j:=entry.job
+     required:=requiredSpace(largestWithCandidate([]int64{activeMax},j.Size),workers,multiplier,c.minBytes())
+     free,known:=localFree,true
+     if stage=="transfer"&&c.Protocol!="local"&&c.Protocol!="nfs"{
+      free,known=remoteFree,remoteKnown
+      if c.Protocol!="sftp"{known=false}
+     }
+     if !known||free>=required{chosen=j;break}
+     if _,err=conn.ExecContext(ctx,`INSERT INTO disk_waits(job_id,stage,free_bytes,required_bytes,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+      ON CONFLICT(job_id) DO UPDATE SET stage=excluded.stage,free_bytes=excluded.free_bytes,required_bytes=excluded.required_bytes,updated_at=CURRENT_TIMESTAMP`,
+      j.ID,stage,clampSQLiteUint(free),clampSQLiteUint(required));err!=nil{return Job{},false,err}
+     if time.Since(lastLog[j.ID])>=5*time.Minute{
+      log.Printf("waiting for disk bucket=%s stage=%s free=%d required=%d",j.Bucket,stage,free,required)
+      lastLog[j.ID]=time.Now()
+     }
+    }
+    if chosen.ID!=0||len(batch)<256{break}
+   }
+  }
+ }
  if chosen.ID!=0{
   result,e:=conn.ExecContext(ctx,"UPDATE jobs SET stage=? WHERE id=? AND stage=?",running,chosen.ID,pending)
   if e!=nil{return Job{},false,e}
