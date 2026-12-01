@@ -166,16 +166,13 @@ func doExport(ctx context.Context,c Config,j Job,host string)error{
  if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,tmp,"-csv")
  }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,tmp,"-csv")}
  out,e:=cmd.CombinedOutput()
- if e!=nil{
-  if strings.Contains(strings.ToLower(string(out)),"no events"){
-   return fmt.Errorf("%w: exporttool error: %v: %s",errExportNoEvents,e,strings.TrimSpace(string(out)))
-  }
-  return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))
+ // Exporttool's message, not a particular exit code, identifies no-events.
+ if strings.Contains(strings.ToLower(string(out)),"no events"){
+  if e!=nil{return fmt.Errorf("%w: exporttool error: %v: %s",errExportNoEvents,e,strings.TrimSpace(string(out)))}
+  return fmt.Errorf("%w: exporttool output: %s",errExportNoEvents,strings.TrimSpace(string(out)))
  }
- st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{
-  if strings.Contains(strings.ToLower(string(out)),"no events"){return fmt.Errorf("%w: empty export file: %s",errExportNoEvents,j.Bucket)}
-  return fmt.Errorf("empty export file: %s",j.Bucket)
- }
+ if e!=nil{return fmt.Errorf("exporttool error: %w: %s",e,strings.TrimSpace(string(out)))}
+ st,e:=os.Stat(tmp);if e!=nil{return e};if st.Size()==0{return fmt.Errorf("empty export file: %s",j.Bucket)}
  if _,statErr:=os.Stat(final);statErr==nil{
   if c.Fresh{return fmt.Errorf("fresh run staged CSV already exists: %s",final)}
   // The process may have crashed after publishing the CSV but before
