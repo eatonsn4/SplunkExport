@@ -162,19 +162,17 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   target:=filepath.Join(c.Destination,rel)
   var guard func()error
   if c.Protocol=="nfs"{guard=func()error{return requireNFSMount(c.Destination)}}
-  if e=copyVerified(ctx,source,target,guard);e!=nil{
-   // Reconcile ONLY an already-existing final file, never a checksum,
-   // interrupted upload or lost-mount error. A hash match proves a prior
-   // run completed the data even if SQLite did not record the transition.
-   if c.Fresh||!errors.Is(e,errDestinationExists){return e}
+  proof,copyErr:=copyVerifiedWithResult(ctx,source,target,guard)
+  if copyErr!=nil{
+   // Crash-recovery reconciliation is deliberately more expensive: a
+   // preexisting destination must pass full source/destination hashing.
+   if c.Fresh||!errors.Is(copyErr,errDestinationExists){return copyErr}
    if guard!=nil{if checkErr:=guard();checkErr!=nil{return checkErr}}
-   same,checkErr:=sameFileSHA256(source,target)
-   if checkErr!=nil{return checkErr}
-   if !same{return fmt.Errorf("destination conflicts with staged artifact: %s",target)}
+   if e=completeVerifiedDelivery(ctx,db,j,source,target,guard);e!=nil{return e}
+  }else{
+   // Normal newly copied delivery: do not read 9-50 GB files again.
+   if e=completeVerifiedDeliveryWithProof(ctx,db,j,source,target,guard,proof);e!=nil{return e}
   }
-  // A successful filesystem copy (or crash reconciliation) is not "done"
-  // until its digest has been audited atomically with the SQLite stage.
-  if e=completeVerifiedDelivery(ctx,db,j,source,target,guard);e!=nil{return e}
  }else{
   if e=deliverRemote(ctx,c,source,rel);e!=nil{return e}
   j.Error=""
