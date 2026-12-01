@@ -188,3 +188,12 @@ The first production release must:
 - Specify safe remote name-conflict and retry behavior without special remote prechecks in fresh mode.
 - Finalize CLI/INI setting names, host-key policy, password handling, and dashboard binding defaults.
 - Document behavior when staged output expands beyond the space allowance, a filesystem fills during a running job, or an existing remote file conflicts with the next transfer. Identify which SCP/SFTP servers provide a trustworthy remote free-space query.
+
+
+## Terminal export failures and failure reporting
+
+`max_exporter_retries = 3` is the default and accepts a nonnegative integer in `[main]` or `--max-exporter-retries` on the command line. The limit is the number of retries **after the initial failed attempt**, using the existing exponential retry backoff (up to one hour); it applies to export, gzip, and transfer processing errors. Attempts and classification are persisted in SQLite so restarts do not reset the budget. A successful stage transition follows the existing pipeline; terminal outcomes cannot be claimed by workers.
+
+An `exporttool` failure is specifically classified as `no events` when its **combined output contains the literal phrase `no events`, case-insensitively**. Exit code 12 alone is not the classifier, and no `.tsidx` checks are performed. The first occurrence retries once under standard scheduling; the second occurrence for an `rb_*` bucket enters `skipped_nonsearchable_replica`, and the second for a `db_*` bucket enters `skipped_no_events_in_bucket`. All other errors exhaust the general retry limit and enter `failed_needs_review`. Any skipped/failed bucket retains its error text and is **never counted as exported or delivered**. Completed processing does not necessarily mean all buckets were successfully delivered.
+
+`splunkexport status --config /path/to/config.cfg` shows terminal failure-code counts (including zero counts) in the CLI and web stage breakdown. `splunkexport failuredetail --config /path/to/config.cfg` is read-only and prints counts, then a bucket-by-bucket report covering terminal failure codes and retrying errors, including index, bucket, source, attempts, number of no-event occurrences, and raw error detail. Existing SQLite inventories automatically gain the new `no_events_attempts` column; do not run with `--fresh` just to upgrade.
