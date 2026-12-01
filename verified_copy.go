@@ -38,15 +38,6 @@ func copyVerifiedWithResult(ctx context.Context, source, target string, guard fu
  if err:=ctx.Err();err!=nil{return result,err}
  if guard!=nil{if err:=guard();err!=nil{return result,err}}
  if err:=os.MkdirAll(filepath.Dir(target),0750);err!=nil{return result,err}
- // A directory lock serializes cooperating SplunkExport processes across
- // peers that share this destination. It cannot stop an external writer that
- // ignores the lock; rename does not provide cross-platform NOREPLACE.
- lock:=target+".splunkexport-lock"
- if err:=os.Mkdir(lock,0700);err!=nil{
-  if errors.Is(err,os.ErrExist){return result,fmt.Errorf("destination locked by another transfer: %s",target)}
-  return result,fmt.Errorf("create destination transfer lock %s: %w",lock,err)
- }
- defer func(){if err:=os.Remove(lock);err!=nil{log.Printf("remove transfer lock %s: %v",lock,err)}}()
  if _,err:=os.Lstat(target);err==nil{return result,fmt.Errorf("%w: %s",errDestinationExists,target)
  }else if !errors.Is(err,os.ErrNotExist){return result,err}
 

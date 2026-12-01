@@ -245,12 +245,16 @@ func doTransfer(ctx context.Context,c Config,j Job,host string)error{
   if c.VerificationMode=="size"{proof,copyErr=copySizeWithResult(ctx,source,target,guard)
   }else{proof,copyErr=copyVerifiedWithResult(ctx,source,target,guard)}
   if copyErr!=nil{
-   // A preexisting final is potentially from a crashed earlier run. Recheck
-   // it by full SHA-256 even if the configured normal mode is size: a
-   // matching byte count alone cannot prove it is the right prior file.
+   // A final may have been published before the previous run could
+   // commit its SQLite completion. Reconcile it using the configured mode.
    if c.Fresh||!errors.Is(copyErr,errDestinationExists){return copyErr}
    if guard!=nil{if checkErr:=guard();checkErr!=nil{return checkErr}}
-   if e=completeVerifiedDelivery(ctx,db,j,source,target,guard);e!=nil{return e}
+   if c.VerificationMode=="size"{
+    e=completeSizeDelivery(ctx,db,j,source,target,guard)
+   }else{
+    e=completeVerifiedDelivery(ctx,db,j,source,target,guard)
+   }
+   if e!=nil{return e}
   }else{
    // Normal newly copied delivery: do not read 9-50 GB files again.
    if e=completeVerifiedDeliveryWithProof(ctx,db,j,source,target,guard,proof);e!=nil{return e}

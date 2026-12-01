@@ -26,6 +26,20 @@ func completeVerifiedDelivery(ctx context.Context, db *sql.DB, job Job, source, 
  return completeVerifiedDeliveryWithProof(ctx,db,job,source,target,guard,proof)
 }
 
+// completeSizeDelivery reconciles an already-published final in size mode.
+// A size match establishes transfer completeness by the configured byte-count
+// policy; it does not assert that the file contents are identical.
+func completeSizeDelivery(ctx context.Context, db *sql.DB, job Job, source, target string, guard func()error) error {
+ if err:=ctx.Err();err!=nil{return err}
+ if guard!=nil{if err:=guard();err!=nil{return err}}
+ src,err:=os.Lstat(source);if err!=nil{return err}
+ dst,err:=os.Lstat(target);if err!=nil{return err}
+ if !src.Mode().IsRegular()||!dst.Mode().IsRegular(){return fmt.Errorf("delivery source/final is not regular")}
+ if src.Size()!=dst.Size(){return fmt.Errorf("delivery byte count mismatch: source=%d destination=%d",src.Size(),dst.Size())}
+ proof:=verifiedCopyResult{Mode:"size",Bytes:src.Size(),SourceInfo:src,FinalInfo:dst}
+ return completeVerifiedDeliveryWithProof(ctx,db,job,source,target,guard,proof)
+}
+
 // completeVerifiedDeliveryWithProof persists the SHA-256 already verified
 // during transfer. Unlike crash recovery, this fast path does not read the
 // entire source or destination a second time.
