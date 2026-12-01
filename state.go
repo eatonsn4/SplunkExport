@@ -49,6 +49,11 @@ func openState(path string)(*sql.DB,error){
  if e!=nil{db.Close();return nil,e}
  if !hasNoEvents{
   if _,e=db.Exec("ALTER TABLE jobs ADD COLUMN no_events_attempts INTEGER NOT NULL DEFAULT 0");e!=nil{db.Close();return nil,e}
+  // A legacy last error proves at least one prior no-events occurrence.
+  // The original number of occurrences is unknown; seed conservatively to one.
+  if _,e=db.Exec(`UPDATE jobs SET no_events_attempts=1
+    WHERE stage IN ('export_pending','export_running')
+    AND LOWER(error) LIKE '%no events%'`);e!=nil{db.Close();return nil,e}
  }
  // Older worker tables predate the optional idle-reason column.
  workerColumns,e:=db.Query("PRAGMA table_info(worker_activity)")
