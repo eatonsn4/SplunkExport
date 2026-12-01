@@ -91,7 +91,7 @@ func workLoop(ctx context.Context,c Config,stage,host string,process func(contex
 func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID string,process func(context.Context,Config,Job,string)error){
  db,err:=openState(c.DB);if err!=nil{log.Printf("stage=%s worker=%s database error: %v",stage,workerID,err);return};defer db.Close()
  if workerID!=""{
-  if err=workerState(db,runID,workerID,stage,"idle","",0);err!=nil{log.Printf("stage=%s worker=%s registration failed: %v",stage,workerID,err)}
+  if err=workerState(db,runID,workerID,stage,"idle","",0,"Waiting for scheduler");err!=nil{log.Printf("stage=%s worker=%s registration failed: %v",stage,workerID,err)}
   defer func(){if e:=unregisterWorker(db,runID,workerID);e!=nil{log.Printf("stage=%s worker=%s unregister failed: %v",stage,workerID,e)}}()
  }
  pending,running:=stageNames(stage)
@@ -101,11 +101,25 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
   unfinished,checkErr:=unfinishedJobs(db);if checkErr!=nil{log.Printf("stage=%s worker=%s scheduler error: %v",stage,workerID,checkErr);return}
   if !unfinished{
    if c.DiscoverySeconds==0{return}
+   if workerID!=""{
+    if e:=workerState(db,runID,workerID,stage,"idle","",0,"No jobs pending; awaiting discovery");e!=nil{log.Printf("stage=%s worker=%s state update failed: %v",stage,workerID,e)}
+   }
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
   job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
-  if e!=nil{log.Printf("stage=%s worker=%s admission failed: %v",stage,workerID,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
+  if e!=nil{
+   log.Printf("stage=%s worker=%s admission failed: %v",stage,workerID,e)
+   if workerID!=""{
+    if updateErr:=workerState(db,runID,workerID,stage,"idle","",0,workerAdmissionReason(e));updateErr!=nil{log.Printf("stage=%s worker=%s state update failed: %v",stage,workerID,updateErr)}
+   }
+   select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
+  }
   if !claimed{
+   if workerID!=""{
+    reason,reasonErr:=idleStageReason(db,c,stage,time.Now())
+    if reasonErr!=nil{reason=workerAdmissionReason(reasonErr)}
+    if updateErr:=workerState(db,runID,workerID,stage,"idle","",0,reason);updateErr!=nil{log.Printf("stage=%s worker=%s state update failed: %v",stage,workerID,updateErr)}
+   }
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
   started:=time.Now()
@@ -122,7 +136,9 @@ func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID stri
    log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
   if workerID!=""{
-   if e=workerState(db,runID,workerID,stage,"idle","",0);e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
+   reason:="Checking for next job"
+   if err!=nil{reason="Backoff after job failure"}
+   if e=workerState(db,runID,workerID,stage,"idle","",0,reason);e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
   }
   if err!=nil{select{case <-ctx.Done():return;case <-time.After(c.interval()):}}
  }
