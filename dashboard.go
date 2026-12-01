@@ -56,8 +56,8 @@ a{color:#87d3ff}th a{color:#e7efff;text-decoration:none}.status{color:#b8e1bd}
 <div class="card"><p>Exporter: {{if .WorkerOnline}}Online{{else}}Offline (no recent heartbeat){{end}}</p>
 <table><thead><tr><th>Stage</th><th>Configured</th><th>Running</th><th>Idle</th></tr></thead>
 <tbody>{{range .WorkerSummary}}<tr><td>{{.Stage}}</td><td>{{.Configured}}</td><td>{{.Running}}</td><td>{{.Idle}}</td></tr>{{end}}</tbody></table>
-<table><thead><tr><th>Worker ID</th><th>State</th><th>Current bucket</th><th>Elapsed seconds</th></tr></thead>
-<tbody>{{range .Workers}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.Bucket}}</td><td>{{.RunningSeconds}}</td></tr>{{end}}</tbody></table></div>
+<table><thead><tr><th>Worker ID</th><th>State</th><th>Current bucket</th><th>Elapsed seconds</th><th>Idle reason</th></tr></thead>
+<tbody>{{range .Workers}}<tr><td>{{.ID}}</td><td>{{.Status}}</td><td>{{.Bucket}}</td><td>{{.RunningSeconds}}</td><td>{{.Reason}}</td></tr>{{end}}</tbody></table></div>
 <h2>Stage breakdown</h2><div class="card"><table><thead><tr><th>Stage</th><th>Buckets</th><th>Source bytes</th></tr></thead>
 <tbody>{{range .Stages}}<tr><td>{{.Name}}</td><td>{{.Buckets}}</td><td>{{.SourceBytes}}</td></tr>{{end}}</tbody></table></div>
 <h2>Disk admission</h2><div class="grid">{{range .Disks}}
