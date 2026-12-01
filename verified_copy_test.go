@@ -109,7 +109,7 @@ func TestVerifiedCopyPublicationRaceDoesNotOverwrite(t *testing.T){
   return nil
  }
  err:=copyVerified(context.Background(),src,target,guard)
- if !errors.Is(err,errDestinationExists){t.Fatalf("expected atomic publication collision: %v",err)}
+ if !errors.Is(err,errDestinationExists){t.Fatalf("expected exclusive publication collision: %v",err)}
  got,err:=os.ReadFile(target);if err!=nil{t.Fatal(err)}
  if !bytes.Equal(got,[]byte("a different, concurrent destination")){t.Fatal("existing final was overwritten")}
  if bytes.Equal(got,data){t.Fatal("race did not create an independent destination")}
@@ -131,4 +131,14 @@ func TestVerifiedCopyRejectsReplacedPartialDuringVerification(t *testing.T){
  // safe failure. Unix permits rename but must reject the replaced inode.
  if runtime.GOOS!="windows"&&!strings.Contains(err.Error(),"partial transfer path changed"){t.Fatalf("unexpected inode error: %v",err)}
  if _,err=os.Stat(target);!errors.Is(err,os.ErrNotExist){t.Fatalf("published replaced partial: %v",err)}
+}
+
+// Standard publication must use an ordinary copy rather than making the
+// target another hard-link name for the retained temporary file.
+func TestVerifiedCopyPublicationDoesNotHardLink(t *testing.T){
+ src,target,_:=createTransferFixture(t)
+ if err:=copyVerified(context.Background(),src,target,nil);err!=nil{t.Fatal(err)}
+ srcStat,err:=os.Stat(src);if err!=nil{t.Fatal(err)}
+ dstStat,err:=os.Stat(target);if err!=nil{t.Fatal(err)}
+ if os.SameFile(srcStat,dstStat){t.Fatal("destination is not a separate copied file")}
 }
