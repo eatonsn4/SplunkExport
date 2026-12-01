@@ -214,3 +214,12 @@ New transfers record a start timestamp in `transfer_timings`, and successful del
 ## CLI and web metrics parity
 
 `splunkexport status --config <path>` and the HTTP dashboard use the **same `collectStatus` metrics collector**. Do not add independent SQL aggregation or different disk-admission arithmetic to either presentation. It provides export/compression/delivery counts and percentages, CSV and delivered bytes, error count, per-stage bucket counts and source bytes, recent completed-transfer throughput, and staging/destination free-space admission panels. Both views report N/A when there are no timed completed transfers. CLI never starts migration, bucket discovery or NFS mounts; a missing destination shows an unavailable disk panel. The web view additionally retains its paginated, sortable file status table. `status_parity_test.go` compares both renderings against the same database and collector.
+
+
+## Per-worker observability
+
+Each export, gzip (if enabled), and transfer worker is a Go goroutine with a stable process-local ID such as `export-01` or `transfer-02`. Worker lifecycle logs contain `stage=` and `worker=` and include bucket identity and elapsed time on completion/failure. These IDs are **not OS thread IDs**.
+
+The exporter stores live worker assignments in `worker_activity`, and renews the `worker_runtime` heartbeat every two seconds. Both the CLI `splunkexport status --config ...` and HTTP dashboard display the same per-worker roster from `collectStatus`: configured/running/idle counts for each stage, worker ID, state, current bucket, and elapsed time. When there is no current runtime or the heartbeat is older than ten seconds, previous assignments are shown as **offline**, not running. A newly started worker may briefly appear as `starting`. On clean shutdown rows are removed; after a crash the heartbeat expires. A running transfer may last hours without updating its assignment row because the process-level heartbeat independently establishes liveness.
+
+The configured counts come from the same configuration supplied to the status command; use the same INI file as the running exporter. Only one exporter process should operate on a given SQLite inventory.
