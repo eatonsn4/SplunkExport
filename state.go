@@ -117,7 +117,7 @@ func transition(db *sql.DB,id int64,from,to string,j Job)error{
 }
 func transitionContext(ctx context.Context,db *sql.DB,id int64,from,to string,j Job)error{
  return retrySQLiteBusy(ctx,"stage transition",func()error{
-  r,e:=db.ExecContext(ctx,"UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=? WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from)
+  r,e:=db.ExecContext(ctx,"UPDATE jobs SET stage=?,csv=?,final=?,csv_bytes=?,final_bytes=?,error=?,last_failure_unix=0 WHERE id=? AND stage=?",to,j.CSV,j.Final,j.BytesCSV,j.BytesFinal,j.Error,id,from)
   if e!=nil{return persistenceError("stage transition",e)}
   n,e:=r.RowsAffected();if e!=nil{return persistenceError("transition row count",e)}
   if n!=1{return persistenceError("stage transition",fmt.Errorf("transition rejected %d",id))}
