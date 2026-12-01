@@ -45,7 +45,7 @@ func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job,
  if err=ctx.Err();err!=nil{return err}
  if guard!=nil{if err=guard();err!=nil{return err}}
 
- return retrySQLiteBusy(ctx,"verified delivery completion",func()error{
+ err=retrySQLiteBusy(ctx,"verified delivery completion",func()error{
   // Each attempt opens and closes its own short transaction. A failed
   // commit or SQLITE_BUSY must not trigger another physical transfer.
   tx,err:=db.BeginTx(ctx,nil);if err!=nil{return err}
@@ -69,4 +69,6 @@ func completeVerifiedDeliveryWithProof(ctx context.Context, db *sql.DB, job Job,
   if _,err=tx.ExecContext(ctx,`UPDATE transfer_timings SET completed_unix_ns=?,bytes=? WHERE job_id=? AND completed_unix_ns IS NULL`,time.Now().UnixNano(),proof.Bytes,job.ID);err!=nil{return err}
   return tx.Commit()
  })
+ if err!=nil&&ctx.Err()==nil{return persistenceError("verified delivery completion",err)}
+ return err
 }
