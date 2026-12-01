@@ -2,6 +2,7 @@ package main
 
 import (
  "context"
+ "encoding/hex"
  "encoding/csv"
  "errors"
  "fmt"
@@ -42,15 +43,54 @@ func runSample(ctx context.Context,c Config,jobs []Job)error{
  if err!=nil{return err}
  temporary:=staging.Name()
  if err=staging.Close();err!=nil{os.Remove(temporary);return err}
+ // exporttool creates its output file itself. Do not leave a mode-0600
+ // placeholder that a Splunk child process may be unable to overwrite.
+ if err=os.Remove(temporary);err!=nil{return err}
  defer os.Remove(temporary)
  var cmd *exec.Cmd
  if c.ExportTool!=""{cmd=exec.CommandContext(ctx,c.ExportTool,j.Source,temporary,"-csv")
  }else{cmd=exec.CommandContext(ctx,c.Splunk,"cmd","exporttool",j.Source,temporary,"-csv")}
  output,err:=cmd.CombinedOutput()
  if err!=nil{return fmt.Errorf("sample exporttool failed for index=%s bucket=%s journal=%s (journal exists but is not proof exporttool can decode it): %w: %s",j.Index,j.Bucket,journal,err,strings.TrimSpace(string(output)))}
- dst:=filepath.Join(sampleDir,j.Bucket+".sample.csv")
+ // Unique names keep repeated diagnostic runs independent and prevent
+ // accidental overwrites of previously verified samples.
+ reservation,err:=os.CreateTemp(sampleDir,j.Bucket+".sample-*.csv")
+ if err!=nil{return err}
+ dst:=reservation.Name()
+ if err=reservation.Close();err!=nil{_ =os.Remove(dst);return err}
+ if err=os.Remove(dst);err!=nil{return err}
  if err=copyCSVSample(temporary,dst,100);err!=nil{return err}
  fmt.Printf("Wrote up to 100 events to %s\n",dst)
+ if c.SampleLocalOnly{
+  fmt.Println("Sample local-only: destination transfer not tested")
+  return nil
+ }
+ // A sample is never entered into the migration jobs table or marked done.
+ // Use the real filesystem delivery primitive to validate copy, publication,
+ // and content hashes while keeping the production namespace distinct.
+ if c.Protocol!="local"&&c.Protocol!="nfs"{
+  return fmt.Errorf("end-to-end sample currently supports filesystem delivery (local or nfs); protocol %q is not verified",c.Protocol)
+ }
+ source:=dst
+ if c.Gzip{
+  compressed,_,compressErr:=compressCSV(dst)
+  if compressErr!=nil{return fmt.Errorf("sample compression: %w",compressErr)}
+  source=compressed
+ }
+ host,err:=os.Hostname();if err!=nil{return err}
+ target:=filepath.Join(c.Destination,"_validation",host,j.Index,filepath.Base(source))
+ var guard func()error
+ if c.Protocol=="nfs"{
+  guard=func()error{return requireNFSMount(c.Destination)}
+  if err=guard();err!=nil{return err}
+ }
+ if err=copyVerified(ctx,source,target,guard);err!=nil{return fmt.Errorf("sample delivery: %w",err)}
+ if guard!=nil{if err=guard();err!=nil{return err}}
+ srcDigest,err:=hashFileContext(ctx,source);if err!=nil{return err}
+ dstDigest,err:=hashFileContext(ctx,target);if err!=nil{return err}
+ if srcDigest!=dstDigest{return fmt.Errorf("sample destination SHA-256 mismatch: %s",target)}
+ st,err:=os.Stat(target);if err!=nil{return err}
+ fmt.Printf("Verified sample delivery to %s (%d bytes; SHA-256 %s)\n",target,st.Size(),hex.EncodeToString(dstDigest[:]))
  return nil
 }
 func copyCSVSample(source,target string,limit int)error{
