@@ -104,6 +104,28 @@ func TestNoEventsRecognizesMessageNotExitCode(t *testing.T){
  err:=doExport(context.Background(),c,j,"host")
  if !errors.Is(err,errExportNoEvents){t.Fatalf("no-events output with exit 7 not recognized: %v",err)}
 }
+func TestNoEventsIsBasedOnOutputEvenWhenExitZero(t *testing.T){
+ if os.PathSeparator=='\\'{t.Skip("shell script test runs on Unix")}
+ root:=t.TempDir()
+ script:=filepath.Join(root,"mock-exporttool.sh")
+ if err:=os.WriteFile(script,[]byte("#!/bin/sh\\necho 'NO EVENTS'\\nexit 0\\n"),0755);err!=nil{t.Fatal(err)}
+ c:=defaults();c.DB=filepath.Join(root,"state.db");c.Stage=root;c.ExportTool=script
+ db,e:=openState(c.DB);if e!=nil{t.Fatal(e)};defer db.Close()
+ j:=testPolicyJob(t,db,"db_100_10_1")
+ err:=doExport(context.Background(),c,j,"host")
+ if !errors.Is(err,errExportNoEvents){t.Fatalf("no-events output with exit 0 not recognized: %v",err)}
+}
+
+func TestFailedTransferCountsExportButNotDelivery(t *testing.T){
+ db:=testPolicyDB(t)
+ j:=testPolicyJob(t,db,"db_100_10_1")
+ if _,err:=db.Exec("UPDATE jobs SET stage=?,csv_bytes=1024 WHERE id=?",stageFailedReview,j.ID);err!=nil{t.Fatal(err)}
+ d,_,_,err:=dashboardStats(db,defaults());if err!=nil{t.Fatal(err)}
+ if d.ExportDone!=1||d.CSVBytes!=1024||d.TransferDone!=0||d.DeliveredBytes!=0{
+  t.Fatalf("incorrect counts for failed delivery: %+v",d)
+ }
+}
+
 func TestFailureDetailAndStatusCodes(t *testing.T){
  root:=t.TempDir();c:=defaults();c.DB=filepath.Join(root,"state.db");c.Stage=root;c.Destination=root
  db,e:=openState(c.DB);if e!=nil{t.Fatal(e)};defer db.Close()
