@@ -54,11 +54,15 @@ func run()error {
  if c.DiscoverySeconds>0{go periodicDiscovery(ctx,c)}
  if c.Dashboard {go serveDashboard(db,c)}
  host,err:=os.Hostname();if err!=nil{return err}
+ runID,err:=beginWorkerRuntime(db);if err!=nil{return fmt.Errorf("initialize worker monitor: %w",err)}
+ defer endWorkerRuntime(db,runID)
+ go heartbeatWorkerRuntime(ctx,db,runID)
  var wg sync.WaitGroup
  stage:=func(name string,n int,fn func(context.Context,Config,Job,string)error){
   for i:=0;i<n;i++{
    wg.Add(1)
-   go func(){defer wg.Done();workLoop(ctx,c,name,host,fn)}()
+   workerID:=fmt.Sprintf("%s-%02d",name,i+1)
+   go func(){defer wg.Done();workLoopTracked(ctx,c,name,host,runID,workerID,fn)}()
   }
  }
  stage("export",c.ExportWorkers,doExport)
@@ -79,29 +83,48 @@ func stageNames(name string)(string,string) {
 // workLoop repeatedly claims one admitted job, executes its stage, and persists
 // failures for bounded-backoff retry. Disk deferrals are not failures.
 func workLoop(ctx context.Context,c Config,stage,host string,process func(context.Context,Config,Job,string)error){
- db,err:=openState(c.DB);if err!=nil{log.Printf("%s database error: %v",stage,err);return};defer db.Close()
+ workLoopTracked(ctx,c,stage,host,"","",process)
+}
+
+// workLoopTracked persists each worker's current bucket for both dashboards.
+// Worker IDs describe Go worker goroutines, not OS threads.
+func workLoopTracked(ctx context.Context,c Config,stage,host,runID,workerID string,process func(context.Context,Config,Job,string)error){
+ db,err:=openState(c.DB);if err!=nil{log.Printf("stage=%s worker=%s database error: %v",stage,workerID,err);return};defer db.Close()
+ if workerID!=""{
+  if err=workerState(db,runID,workerID,stage,"idle","",0);err!=nil{log.Printf("stage=%s worker=%s registration failed: %v",stage,workerID,err)}
+  defer func(){if e:=unregisterWorker(db,runID,workerID);e!=nil{log.Printf("stage=%s worker=%s unregister failed: %v",stage,workerID,e)}}()
+ }
  pending,running:=stageNames(stage)
  lastDiskLog:=map[int64]time.Time{}
  for {
   if ctx.Err()!=nil{return}
-  unfinished,checkErr:=unfinishedJobs(db);if checkErr!=nil{log.Printf("scheduler: %v",checkErr);return}
+  unfinished,checkErr:=unfinishedJobs(db);if checkErr!=nil{log.Printf("stage=%s worker=%s scheduler error: %v",stage,workerID,checkErr);return}
   if !unfinished{
    if c.DiscoverySeconds==0{return}
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
   job,claimed,e:=claimAdmissible(ctx,db,c,stage,lastDiskLog)
-  if e!=nil{log.Printf("admission failed stage=%s: %v",stage,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
+  if e!=nil{log.Printf("stage=%s worker=%s admission failed: %v",stage,workerID,e);select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}}
   if !claimed{
    select{case <-ctx.Done():return;case <-time.After(c.interval()):continue}
   }
-  log.Printf("%s starting bucket=%s",stage,job.Bucket)
+  started:=time.Now()
+  if workerID!=""{
+   if e=workerState(db,runID,workerID,stage,"running",job.Bucket,started.UnixNano());e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
+  }
+  log.Printf("stage=%s worker=%s starting bucket=%s",stage,workerID,job.Bucket)
   err=process(ctx,c,job,host)
   if err!=nil{
-   log.Printf("%s failed bucket=%s: %v",stage,job.Bucket,err)
+   log.Printf("stage=%s worker=%s failed bucket=%s elapsed=%s: %v",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond),err)
    job.Error=err.Error()
-   if e:=recordFailure(db,job.ID,running,pending,job);e!=nil{log.Printf("persist retry: %v",e)}
-   select{case <-ctx.Done():return;case <-time.After(c.interval()):}
+   if e:=recordFailure(db,job.ID,running,pending,job);e!=nil{log.Printf("stage=%s worker=%s persist retry failed: %v",stage,workerID,e)}
+  }else{
+   log.Printf("stage=%s worker=%s completed bucket=%s elapsed=%s",stage,workerID,job.Bucket,time.Since(started).Round(time.Millisecond))
   }
+  if workerID!=""{
+   if e=workerState(db,runID,workerID,stage,"idle","",0);e!=nil{log.Printf("stage=%s worker=%s activity update failed: %v",stage,workerID,e)}
+  }
+  if err!=nil{select{case <-ctx.Done():return;case <-time.After(c.interval()):}}
  }
 }
 
