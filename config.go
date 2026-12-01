@@ -42,6 +42,7 @@ type Config struct {
  Multiplier float64
  MinFreeGB float64
  RetrySeconds int
+ MaxExporterRetries int
  DiscoverySeconds int
  Dashboard bool
  DashboardBind string
@@ -55,7 +56,7 @@ type Config struct {
 func defaults() Config {
  return Config{Splunk:"splunk", Stage:"./staging", DB:"./splunkexport.sqlite", Destination:"./output", Protocol:"local", VerificationMode:"size",
  RemotePort:22,ExportWorkers:2,GzipWorkers:2,TransferWorkers:2,Multiplier:2.25,MinFreeGB:10,
- RetrySeconds:30,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
+ RetrySeconds:30,MaxExporterRetries:3,DiscoverySeconds:60,DashboardBind:"127.0.0.1",DashboardPort:5050}
 }
 // loadConfig applies defaults, optional INI values, then CLI overrides;
 // it validates worker counts, disk requirements, and remote credentials.
@@ -74,7 +75,7 @@ func loadConfig(args []string) (Config,error) {
   readFloat:=func(key string,p *float64)error{if s.HasKey(key){v,e:=s.Key(key).Float64();if e!=nil{return fmt.Errorf("%s: %w",key,e)};*p=v};return nil}
   readBool:=func(key string,p *bool)error{if s.HasKey(key){v,e:=s.Key(key).Bool();if e!=nil{return fmt.Errorf("%s: %w",key,e)};*p=v};return nil}
   for _,x:=range []struct{k string;p *string}{{"splunk",&c.Splunk},{"index_root",&c.IndexRoot},{"indexes",&c.Indexes},{"stage",&c.Stage},{"db",&c.DB},{"destination",&c.Destination},{"protocol",&c.Protocol},{"verification_mode",&c.VerificationMode},{"remote_host",&c.RemoteHost},{"remote_user",&c.RemoteUser},{"remote_password",&c.RemotePassword},{"remote_path",&c.RemotePath},{"known_hosts",&c.KnownHosts},{"dashboard_bind",&c.DashboardBind},{"exporttool",&c.ExportTool}} {readString(x.k,x.p)}
-  for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"discovery_seconds",&c.DiscoverySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
+  for _,x:=range []struct{k string;p *int}{{"remote_port",&c.RemotePort},{"export_workers",&c.ExportWorkers},{"gzip_workers",&c.GzipWorkers},{"transfer_workers",&c.TransferWorkers},{"retry_seconds",&c.RetrySeconds},{"max_exporter_retries",&c.MaxExporterRetries},{"discovery_seconds",&c.DiscoverySeconds},{"dashboard_port",&c.DashboardPort}} {if e:=readInt(x.k,x.p);e!=nil{return c,e}}
   for _,x:=range []struct{k string;p *float64}{{"min_free_gb",&c.MinFreeGB},{"export_space_multiplier",&c.Multiplier}} {if e:=readFloat(x.k,x.p);e!=nil{return c,e}}
   if ds:=cfg.Section("disk");ds.HasKey("export_space_multiplier"){v,e:=ds.Key("export_space_multiplier").Float64();if e!=nil{return c,e};c.Multiplier=v}
   // Read legacy names first and canonical names second. A new key wins if
@@ -118,6 +119,7 @@ func loadConfig(args []string) (Config,error) {
  fs.Float64Var(&c.Multiplier,"export-space-multiplier",c.Multiplier,"export stage disk multiplier")
  fs.Float64Var(&c.MinFreeGB,"min-free-gb",c.MinFreeGB,"minimum free staging space in GiB")
  fs.IntVar(&c.RetrySeconds,"retry-seconds",c.RetrySeconds,"free-space retry interval")
+ fs.IntVar(&c.MaxExporterRetries,"max-exporter-retries",c.MaxExporterRetries,"maximum retries after initial failure, for any processing stage")
  fs.IntVar(&c.DiscoverySeconds,"discovery-seconds",c.DiscoverySeconds,"periodic new-bucket scan interval (0 disables)")
  fs.BoolVar(&c.Dashboard,"dashboard",c.Dashboard,"enable read-only HTTP dashboard")
  fs.StringVar(&c.DashboardBind,"dashboard-bind",c.DashboardBind,"dashboard listen address")
@@ -131,6 +133,7 @@ func loadConfig(args []string) (Config,error) {
  if math.IsNaN(c.Multiplier)||math.IsInf(c.Multiplier,0)||c.Multiplier<=0{return c,errors.New("export multiplier must be finite and positive")}
  if math.IsNaN(c.MinFreeGB)||math.IsInf(c.MinFreeGB,0)||c.MinFreeGB<0{return c,errors.New("minimum free space must be nonnegative")}
  if c.RetrySeconds<1{return c,errors.New("retry seconds must be positive")}
+ if c.MaxExporterRetries<0{return c,errors.New("max exporter retries must be nonnegative")}
  if c.DiscoverySeconds<0{return c,errors.New("discovery seconds must be nonnegative")}
  if c.SampleLocalOnly{c.Sample=true}
  if c.Fresh&&c.Sample{return c,errors.New("fresh and sample must not be combined")}
