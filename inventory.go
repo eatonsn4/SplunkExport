@@ -45,7 +45,7 @@ func periodicDiscovery(ctx context.Context,c Config){
  defer ticker.Stop()
  for{
   select{case <-ctx.Done():return;case <-ticker.C:
-   jobs,err:=discover(ctx,c)
+   jobs,err:=discoverWithState(ctx,c,db)
    if err!=nil{log.Printf("bucket discovery: %v",err);continue}
    added,err:=ingestDiscovery(db,jobs)
    if err!=nil{log.Printf("bucket inventory update: %v",err);continue}
