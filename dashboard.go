@@ -7,12 +7,16 @@ import(
  "log"
  "net/http"
  "strconv"
+ "time"
 )
 
 type dashboardRow struct{ Index,Bucket,Stage,Error,DiskWait,Retry,Digest,VerificationMode string; Size,CSVBytes int64 }
 type diskPanel struct{ Name,Free,Required,Status string }
 type dashboardData struct{
  Rows []dashboardRow
+ Stages []stageMetric
+ Throughput throughputMetric
+ ErrorJobs int64
  ExportDone,CompressDone,TransferDone int
  Total int
  CSVBytes,DeliveredBytes int64
@@ -39,7 +43,15 @@ a{color:#87d3ff}th a{color:#e7efff;text-decoration:none}.status{color:#b8e1bd}
 <div class="card"><b>Export</b><p>{{.ExportDone}} / {{.Total}} files</p><div class="track"><div class="fill" style="width:{{.ExportPct}}%"></div></div><p>{{.CSVBytes}} CSV bytes</p></div>
 <div class="card"><b>Compression</b><p>{{.CompressDone}} / {{.Total}} files</p><div class="track"><div class="fill" style="width:{{.CompressPct}}%"></div></div></div>
 <div class="card"><b>Delivery</b><p>{{.TransferDone}} / {{.Total}} files</p><div class="track"><div class="fill" style="width:{{.TransferPct}}%"></div></div><p>{{.DeliveredBytes}} delivered bytes</p></div>
-</div><h2>Disk admission</h2><div class="grid">{{range .Disks}}
+</div>
+<div class="card"><b>Migration metrics</b>
+<p>Completed: {{.TransferDone}} / {{.Total}} buckets | Jobs with errors: {{.ErrorJobs}}</p>
+<p>Average completed-transfer throughput (last hour):
+{{if .Throughput.Available}}{{printf "%.2f" .Throughput.MiBPerSecond}} MiB/s ({{.Throughput.Transfers}} transfers){{else}}N/A (no completed timed transfers){{end}}</p>
+</div>
+<h2>Stage breakdown</h2><div class="card"><table><thead><tr><th>Stage</th><th>Buckets</th><th>Source bytes</th></tr></thead>
+<tbody>{{range .Stages}}<tr><td>{{.Name}}</td><td>{{.Buckets}}</td><td>{{.SourceBytes}}</td></tr>{{end}}</tbody></table></div>
+<h2>Disk admission</h2><div class="grid">{{range .Disks}}
 <div class="card"><b>{{.Name}}</b><p>Free: {{.Free}}</p><p>Required: {{.Required}}</p><p class="status">{{.Status}}</p></div>
 {{end}}</div><h2>File status</h2><div class="card">
 <table><thead><tr>
@@ -67,42 +79,9 @@ func dashboardHandler(db *sql.DB,c Config)http.Handler{
   sort:=r.URL.Query().Get("sort");col,ok:=allowed[sort];if !ok{sort="source_size";col="source_size"}
   direction:=r.URL.Query().Get("dir");if direction!="asc"{direction="desc"}
   page,_:=strconv.Atoi(r.URL.Query().Get("page"));if page<1{page=1};if page>1000000{page=1000000}
-  data,active,candidate,e:=dashboardStats(db,c)
+  data,e:=collectStatus(db,c,time.Now())
   if e!=nil{http.Error(w,"database unavailable",500);return}
   data.Sort=sort;data.Direction=direction;data.Page=page
-  stages:=[]struct{name,label string;workers int;multiplier float64;path string}{
-   {"export","CSV staging",c.ExportWorkers,c.Multiplier,c.Stage},
-   {"gzip","Gzip staging",c.GzipWorkers,1,c.Stage},
-  }
-  for _,st:=range stages {
-   if st.name=="gzip"&&!c.Gzip{continue}
-   panel:=diskPanel{Name:st.label}
-   if free,e:=diskFree(st.path);e==nil{
-    panel.Free=fmt.Sprintf("%.1f GiB",float64(free)/(1<<30))
-    largest:=active[st.name];if candidate[st.name]>largest{largest=candidate[st.name]}
-    if candidate[st.name]==0{panel.Required="N/A";panel.Status="No pending job"
-    }else{
-     needed:=requiredSpace(largest,st.workers,st.multiplier,c.minBytes())
-     panel.Required=fmt.Sprintf("%.1f GiB",float64(needed)/(1<<30))
-     if free>=needed{panel.Status="Ready"}else{panel.Status="Waiting for space"}
-    }
-   }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
-   data.Disks=append(data.Disks,panel)
-  }
-  if c.Protocol=="local"||c.Protocol=="nfs"{
-   name:="Local delivery";if c.Protocol=="nfs"{name="NFS delivery"}
-   panel:=diskPanel{Name:name}
-   if free,e:=deliveryFree(c);e==nil{
-    panel.Free=fmt.Sprintf("%.1f GiB",float64(free)/(1<<30))
-    largest:=active["transfer"];if candidate["transfer"]>largest{largest=candidate["transfer"]}
-    if candidate["transfer"]==0{panel.Required="N/A";panel.Status="No pending job"}else{
-     needed:=requiredSpace(largest,c.TransferWorkers,1,c.minBytes())
-     panel.Required=fmt.Sprintf("%.1f GiB",float64(needed)/(1<<30))
-     if free>=needed{panel.Status="Ready"}else{panel.Status="Waiting for space"}
-    }
-   }else{panel.Free="Unavailable";panel.Required="Unavailable";panel.Status=e.Error()}
-   data.Disks=append(data.Disks,panel)
-  }else{data.Disks=append(data.Disks,diskPanel{Name:"Remote destination",Free:"Unknown or stale",Required:"Calculated at transfer admission",Status:"Remote probe is not performed by dashboard"})}
   query:="SELECT j.idx,j.bucket,j.source_size,j.stage,j.error,COALESCE(CAST(w.free_bytes AS TEXT),''),COALESCE(CAST(w.required_bytes AS TEXT),''),j.attempts,COALESCE(r.next_attempt_unix,0),COALESCE(di.sha256,''),COALESCE(di.verification_mode,'') FROM jobs j LEFT JOIN disk_waits w ON w.job_id=j.id LEFT JOIN retry_schedule r ON r.job_id=j.id LEFT JOIN delivery_integrity di ON di.job_id=j.id ORDER BY j."+col+" "+direction+",j.id ASC LIMIT ? OFFSET ?"
   rows,e:=db.QueryContext(r.Context(),query,101,(page-1)*100)
   if e!=nil{http.Error(w,"database query unavailable",500);return}
